@@ -23,8 +23,9 @@ The scraper entrypoints live in `packages/agent-kit/scripts/scrape-x-*.ts` and
 call `scanInExistingXTab` (`packages/agent-kit/src/x-tab.ts` +
 `packages/agent-kit/scripts/x_tab.py`). They **never** launch Chrome, open a
 window or new tab, call `new_tab`/`switch_tab`/`current_tab`, or start the
-`browser-harness` daemon. Logging in and keeping one `x.com` tab open (without
-unsent composer text) are user steps outside the scraper's scope.
+`browser-harness` daemon. Logging in and keeping one `x.com` **background**
+tab open (without unsent composer text) are user steps outside the scraper's
+scope.
 
 Network access is also needed so the agent's HTTP client (agent-kit) can reach
 `http://localhost:<daemon-port>`. The daemon binds in the 53827..53836 range;

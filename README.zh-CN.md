@@ -138,7 +138,7 @@ cp -R packages/sample-kb/* ~/.wingman-x/kb/
 抓取脚本绝不新起 Chrome 实例、不新开窗口或标签页，也不私自拉起 daemon。
 它通过 `BU_NAME=default BH_REQUIRE_EXISTING_DAEMON=1 BH_OWNER=<owner>`
 配合 `stone16/orca-automations` 的 `bin/zdaily-lock` 加锁，复用一个现有且
-无未发送草稿的 `x.com` 标签页（优先后台标签页），读取后自动回到原页面。
+无未发送草稿的 `x.com` **后台**标签页（前台可见标签页会被跳过），读取后自动回到原页面。
 
 然后选择你的 Agent 宿主：
 
@@ -329,7 +329,7 @@ cp .env.template .env
 | `ORCA_AUTOMATIONS_DIR` | `~/dev/stone16/orca-automations` | 存放 `bin/zdaily-lock` 的目录，用于串行化 `browser-harness` 访问。 |
 | `WINGMAN_X_DAILY_LIMIT` | *（未设置）* | 每个本地自然日最多新增多少条候选，由守护进程对所有 agent 宿主统一强制。watcher 也只按剩余名额起草：最新优先，每个作者一条。对已有推文的重新 POST 不计数。 |
 | `WATCHER_DRAFT_TIMEOUT_MS` | `60000` | 单次 LLM 起草的最长时间，超时则 watcher 终止该子进程。 |
-| `WATCHER_SCRAPE_TIMEOUT_MS` | `60000` | 单次抓取运行的最长时间，超时则 watcher 终止该子进程。 |
+| `WATCHER_SCRAPE_TIMEOUT_MS` | `540000` | 单次抓取运行的最长时间，超时则 watcher 终止该子进程。 |
 | `WATCHER_FETCH_TIMEOUT_MS` | `10000` | watcher 向守护进程发起 POST/ack 调用的最长时间，超时则记录网络超时。 |
 
 ### 扩展侧设置

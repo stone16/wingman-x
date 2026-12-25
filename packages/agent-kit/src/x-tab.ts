@@ -9,8 +9,10 @@
  * or an "adopt existing tab" mode in browser-guard): `browser-guard check`
  * only accepts tabs it opened itself and closes a tab when a check fails. To
  * reuse a person's existing X tab safely without ever closing it, scripts/x_tab.py
- * performs ownership, URL-allowlist, background-tab, and unsent-draft checks
- * before every navigation and before returning the tab to its original page.
+ * checks ownership, URL allowlist, background state, and unsent drafts at
+ * selection; re-checks unchanged URL, background state, and unsent drafts before
+ * each navigation; and re-checks unchanged/pending URL and unsent drafts before
+ * returning the tab to its original page.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -18,7 +20,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const LOCK_JOB = "wingman-x";
+// Per-process job name so a sibling scrape in the same Orca session that fails
+// to acquire never releases another live scrape's lock.
+const LOCK_JOB = `wingman-x-${process.pid}`;
 const LOCK_WAIT_MINUTES = "3";
 const RESULT_PREFIX = "WINGMAN-X-TAB ";
 const HARNESS_TIMEOUT_MARGIN_MS = 60_000;

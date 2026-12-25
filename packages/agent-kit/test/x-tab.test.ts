@@ -105,7 +105,7 @@ scanInExistingXTab(
       const envText = readFileSync(envFile, "utf-8");
       expect(envText).toContain("BU_NAME=default");
       expect(envText).toContain("BH_REQUIRE_EXISTING_DAEMON=1");
-      expect(envText).toContain("BH_OWNER=wingman-x@test-session");
+      expect(envText).toMatch(/^BH_OWNER=wingman-x-\d+@test-session$/m);
       expect(envText).toContain("BH_TELEMETRY=0");
       expect(envText).toContain("BH_UPDATE_CHECK=0");
     } finally {
@@ -209,7 +209,7 @@ exit 1
       harnessBin,
       `#!/usr/bin/env bash
 trap '' TERM
-sleep 10
+exec sleep 10
 `,
     );
 
@@ -232,6 +232,60 @@ sleep 10
         ),
       ).rejects.toThrow(/BROWSER_HARNESS_TIMEOUT/);
       expect(existsSync(lockHolder)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 10_000);
+
+  it("does not release a sibling scrape's lock when acquire fails (P1-A)", async () => {
+    const dir = makeTempDir("wingman-x-tab-sib-");
+    const lockHolder = join(dir, "lock.holder");
+    const lockBin = join(dir, "fake-lock.sh");
+    const harnessBin = join(dir, "fake-harness.sh");
+
+    // Seed an active lock owned by a sibling process in the same session.
+    writeFileSync(lockHolder, "wingman-x-99999", "utf-8");
+    writeExec(
+      lockBin,
+      `#!/usr/bin/env bash
+set -euo pipefail
+cmd="$1"; job="$2"
+if [[ "$cmd" == "acquire" ]]; then
+  if [[ -f "${lockHolder}" ]]; then
+    echo "busy" >&2
+    exit 1
+  fi
+  echo "$job" > "${lockHolder}"
+  exit 0
+elif [[ "$cmd" == "release" ]]; then
+  if [[ -f "${lockHolder}" && "$(cat "${lockHolder}")" == "$job" ]]; then
+    rm -f "${lockHolder}"
+  fi
+  exit 0
+fi
+exit 1
+`,
+    );
+    writeExec(harnessBin, "#!/usr/bin/env bash\necho should-not-run >&2\nexit 1\n");
+
+    try {
+      await expect(
+        scanInExistingXTab(
+          {
+            pages: [{ url: "https://x.com/alice", args: {} }],
+            ready: "true",
+            extract: () => [],
+            pageMs: 100,
+          },
+          {
+            lockBin,
+            harnessBin,
+            sessionId: "test-session",
+          },
+        ),
+      ).rejects.toThrow(/CHROME_LOCK/);
+      // Sibling lock must still be held after scrape 2 fails acquire.
+      expect(readFileSync(lockHolder, "utf-8").trim()).toBe("wingman-x-99999");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

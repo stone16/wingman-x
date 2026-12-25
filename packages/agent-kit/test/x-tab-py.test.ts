@@ -16,7 +16,7 @@ function runPyScenario(scenario: string): {
   replaceCalls: number;
 } {
   const harness = `
-import importlib.util, json, sys
+import importlib.util, json, os, signal, sys
 
 spec = importlib.util.spec_from_file_location("x_tab", ${JSON.stringify(X_TAB_PY)})
 mod = importlib.util.module_from_spec(spec)
@@ -57,8 +57,12 @@ def cdp(method, **kwargs):
         if scenario == "sigterm_page1":
             raise SystemExit(143)
         return {}
+    if method == "Page.stopLoading":
+        return {}
     if method == "Page.navigateToHistoryEntry":
         state["history_calls"] += 1
+        if scenario == "repeat_sigterm_in_cleanup":
+            os.kill(os.getpid(), signal.SIGTERM)
         entry = [e for e in state["history"] if e["id"] == kwargs["entryId"]][0]
         state["url"] = entry["url"]
         return {}
@@ -92,6 +96,12 @@ job = {
     "pauseMs": 0,
     "budgetMs": 5000,
 }
+
+def _handle_sig(*_):
+    raise SystemExit(143)
+
+signal.signal(signal.SIGTERM, _handle_sig)
+signal.signal(signal.SIGINT, _handle_sig)
 
 try:
     outcome = mod.scan(cdp, list_tabs, release_tabs, job, logs.append)
@@ -161,5 +171,13 @@ describe("x_tab.py scan()", () => {
     expect(r.outcome.error).toMatch(/^NO_X_TAB:/);
     expect(r.historyCalls).toBe(0);
     expect(r.released).toBe(true);
+  });
+
+  it("ignores repeat SIGTERM during cleanup so restore completes (P2-4)", () => {
+    const r = runPyScenario("repeat_sigterm_in_cleanup");
+    expect(r.finalUrl).toBe("https://x.com/home");
+    expect(r.historyCalls).toBe(1);
+    expect(r.released).toBe(true);
+    expect(r.detached).toBe(true);
   });
 });

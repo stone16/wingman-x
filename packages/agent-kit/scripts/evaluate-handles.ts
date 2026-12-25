@@ -226,7 +226,7 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
   const results: HandleScore[] = [];
   let incomplete = false;
   for (const batch of chunkArray(handles, 30)) {
-    let profiles: (ProfileData | null)[];
+    let profiles: (ReturnType<typeof extractProfile> | null)[];
     try {
       profiles = await scanInExistingXTab({
         pages: batch.map((handle) => ({

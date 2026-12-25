@@ -205,7 +205,7 @@ pulls from when picking what to reply to.
 **Prereq — keep one logged-in X tab open with `browser-harness` running.**
 Scrapers never launch a new Chrome instance, open a new window/tab, or start
 the `browser-harness` daemon. They attach to one existing, logged-in `x.com`
-tab (preferring a background tab without unsent composer text) via
+tab (must be a background tab without unsent composer text) via
 `BU_NAME=default BH_REQUIRE_EXISTING_DAEMON=1 BH_OWNER=<owner>` under
 `stone16/orca-automations`'s `bin/zdaily-lock`, read the pages, and navigate
 that tab back to its original URL.
@@ -394,7 +394,7 @@ does not overwrite already-set vars, so real process env always wins.
 | `ORCA_AUTOMATIONS_DIR` | `~/dev/stone16/orca-automations` | Directory containing `bin/zdaily-lock` used to serialize `browser-harness` access. |
 | `WINGMAN_X_DAILY_LIMIT` | *(unset)* | Max new candidates per local calendar day, enforced by the daemon for every agent host. The watcher also drafts at most the remaining number: newest first, one per author. Re-posts of a known tweet are not counted. |
 | `WATCHER_DRAFT_TIMEOUT_MS` | `60000` | Max time for one LLM draft before the watcher terminates that child process. |
-| `WATCHER_SCRAPE_TIMEOUT_MS` | `60000` | Max time for one scraper run before the watcher terminates that child process. |
+| `WATCHER_SCRAPE_TIMEOUT_MS` | `540000` | Max time for one scraper run before the watcher terminates that child process. |
 | `WATCHER_FETCH_TIMEOUT_MS` | `10000` | Max time for watcher POST/ack calls to the daemon before logging a network timeout. |
 
 ### Extension-side settings

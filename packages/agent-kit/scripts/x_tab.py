@@ -32,12 +32,15 @@ def scan(cdp, list_tabs, release_tabs, job, log):
     def url_of(tid):
         return cdp("Target.getTargetInfo", targetId=tid)["targetInfo"].get("url", "")
 
-    def has_draft(sid):
+    def probe_state(sid):
         try:
             probe = evaluate(sid, PROBE)
-            return bool(probe and probe.get("draft"))
+            if not isinstance(probe, dict):
+                return {"hidden": False, "draft": True}
+            return probe
         except Exception:
-            return False
+            # Fail closed: treat probe failure as unsafe (draft/visible).
+            return {"hidden": False, "draft": True}
 
     tid = sid = home = here = pending = None
     try:
@@ -72,9 +75,13 @@ def scan(cdp, list_tabs, release_tabs, job, log):
                 log("the tab was navigated by someone else; leaving it alone")
                 home = None
                 break
-            if has_draft(sid):
+            probe = probe_state(sid)
+            if probe.get("draft"):
                 log("unsent text appeared in the tab; stopping without navigating")
                 home = None
+                break
+            if not probe.get("hidden"):
+                log("the tab is now visible; stopping to avoid disrupting active browsing")
                 break
             # Record in-flight target before navigating so SIGTERM or mid-page
             # exceptions still restore the tab to the original page.
@@ -111,13 +118,18 @@ def scan(cdp, list_tabs, release_tabs, job, log):
                 pass
         try:
             if home and sid is not None and tid is not None:
+                # Cancel any uncommitted navigation so url_of reflects what landed.
+                try:
+                    cdp("Page.stopLoading", session_id=sid)
+                except Exception:
+                    pass
                 current = url_of(tid)
                 ours = (
                     (here is not None and current == here)
                     or (pending is not None and page_key(current) == page_key(pending))
                 )
                 if ours and current != home["url"]:
-                    if has_draft(sid):
+                    if probe_state(sid).get("draft"):
                         log("unsent text found before restore; leaving the tab as is")
                     else:
                         cdp("Page.navigateToHistoryEntry", session_id=sid, entryId=home["id"])
