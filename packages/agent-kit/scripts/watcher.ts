@@ -57,15 +57,22 @@ const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
 const SUMMARY_EVERY_N = 5;
 const DAEMON_IDENTITY_HEADER = "x-twitter-helper-daemon";
 
-function findClaudeBin(): string {
-  // Resolve via `which claude` so the dry-run banner shows the actual
-  // path. If the `which` lookup fails, fall back to the literal "claude"
-  // string and let the OS PATH resolve it at spawn time.
-  const result = spawnSync("which", ["claude"], { encoding: "utf-8" });
+function resolveDraftProvider(): "claude" | "agy" {
+  const raw = (process.env.WATCHER_DRAFT_PROVIDER ?? "claude").trim().toLowerCase();
+  if (raw === "claude" || raw === "agy") return raw;
+  throw new Error(
+    `WATCHER_DRAFT_PROVIDER must be "claude" or "agy", got ${JSON.stringify(raw)}`,
+  );
+}
+
+function findDraftBin(provider: "claude" | "agy"): string {
+  const override = process.env.WATCHER_DRAFT_BIN?.trim();
+  if (override) return override;
+  const result = spawnSync("which", [provider], { encoding: "utf-8" });
   if (result.status === 0 && result.stdout.trim().length > 0) {
     return result.stdout.trim();
   }
-  return "claude";
+  return provider;
 }
 
 async function probeDaemonPort(): Promise<number | null> {
@@ -227,7 +234,9 @@ async function main(): Promise<void> {
     kbLoader.getTone(),
     kbLoader.listLibrary(),
   ]);
-  const claudeBin = findClaudeBin();
+  const draftProvider = resolveDraftProvider();
+  const draftModel = process.env.WATCHER_DRAFT_MODEL?.trim() || undefined;
+  const claudeBin = findDraftBin(draftProvider);
   const daemonPortOverride = parseDaemonPortOverride();
 
   // For dry-run we don't probe, so we use the canonical primary port for
@@ -270,6 +279,8 @@ async function main(): Promise<void> {
         fileURLToPath(new URL("./scrape-x-handles.ts", import.meta.url)),
     ],
     claudeBin,
+    draftProvider,
+    draftModel,
     summaryEveryN: SUMMARY_EVERY_N,
     toneBytes: Buffer.byteLength(tone.markdown, "utf-8"),
     libraryFiles: library.length,

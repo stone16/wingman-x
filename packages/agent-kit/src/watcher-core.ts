@@ -103,8 +103,12 @@ export interface WatcherConfig {
   scrapeCommand: string;
   /** Scraper args — typically `["packages/agent-kit/scripts/scrape-x-handles.ts"]`. */
   scrapeArgs: string[];
-  /** Resolved claude binary path (for the dry-run banner + spawn). */
+  /** Resolved drafting binary path (for the dry-run banner + spawn). */
   claudeBin: string;
+  /** Drafting CLI protocol: "claude" (default) or "agy" (Antigravity / Gemini Neon). */
+  draftProvider?: "claude" | "agy" | undefined;
+  /** Optional model passed to the drafting CLI (e.g. "gemini-4-neon" for agy). */
+  draftModel?: string | undefined;
   /** Periodic-summary cadence — emit every N drafts. Spec calls for 5. */
   summaryEveryN: number;
   /** Bytes of tone.md loaded — used in the dry-run banner. */
@@ -612,8 +616,13 @@ function extractClaudeResultText(parsed: unknown): string | null {
   if (!Array.isArray(parsed)) {
     if (typeof parsed !== "object" || parsed === null) return null;
     const record = parsed as Record<string, unknown>;
-    if (record.type !== "result") return null;
-    return typeof record.result === "string" ? record.result : "";
+    if (record.type === "result") {
+      return typeof record.result === "string" ? record.result : "";
+    }
+    if (record.status === "SUCCESS" && typeof record.response === "string") {
+      return record.response;
+    }
+    return null;
   }
 
   for (let i = parsed.length - 1; i >= 0; i -= 1) {
@@ -670,13 +679,25 @@ export async function draftReply(
   const { config, log, counters } = ctx;
   const startedAt = Date.now();
 
-  const args = [
-    "--print",
-    "--output-format",
-    "json",
-    "--append-system-prompt",
-    systemPrompt,
-  ];
+  const stdinPayload = `${TWEET_DELIMITER_OPEN(tweet.tweet_id)}${tweet.tweet_text}${TWEET_DELIMITER_CLOSE}`;
+  const isAgy = config.draftProvider === "agy";
+  const args = isAgy
+    ? [
+        ...(config.draftModel ? ["--model", config.draftModel] : []),
+        "--output-format",
+        "json",
+        "--disable-slash-commands",
+        "--print",
+        `${systemPrompt}\n\n${stdinPayload}`,
+      ]
+    : [
+        ...(config.draftModel ? ["--model", config.draftModel] : []),
+        "--print",
+        "--output-format",
+        "json",
+        "--append-system-prompt",
+        systemPrompt,
+      ];
 
   const child = spawn(config.claudeBin, args, {
     stdio: ["pipe", "pipe", "pipe"],
@@ -692,11 +713,13 @@ export async function draftReply(
     stderr += String(b);
   });
 
-  // Write the wrapped tweet to stdin and end the stream so the child
-  // sees EOF and produces output.
-  const stdinPayload = `${TWEET_DELIMITER_OPEN(tweet.tweet_id)}${tweet.tweet_text}${TWEET_DELIMITER_CLOSE}`;
+  // For claude, write the wrapped tweet to stdin and end the stream so the
+  // child sees EOF and produces output. For agy, the prompt is passed via
+  // --print so close stdin immediately.
   try {
-    child.stdin?.write(stdinPayload);
+    if (!isAgy) {
+      child.stdin?.write(stdinPayload);
+    }
     child.stdin?.end();
   } catch {
     // Continue — the child will exit with no output and we'll log empty.
