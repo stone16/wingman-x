@@ -612,6 +612,48 @@ async function runScraper(ctx: RunContext): Promise<ScrapedTweet[] | null> {
   }
 }
 
+const AGY_DENY_SETTINGS = JSON.stringify({
+  permissions: {
+    allow: [],
+    deny: [
+      "command(*)",
+      "read_file(*)",
+      "write_file(*)",
+      "edit_file(*)",
+      "web_search(*)",
+      "fetch(*)",
+      "mcp(*)",
+    ],
+  },
+});
+
+function extractAgyEnvelopeMeta(parsed: unknown): {
+  status?: string;
+  error?: unknown;
+  denied_actions?: unknown;
+} | null {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  const record = parsed as Record<string, unknown>;
+  const hasAgyFields =
+    typeof record.status === "string" ||
+    record.denied_actions !== undefined ||
+    (record.error !== undefined && record.response !== undefined);
+  if (!hasAgyFields) return null;
+  const meta: {
+    status?: string;
+    error?: unknown;
+    denied_actions?: unknown;
+  } = {};
+  if (typeof record.status === "string") meta.status = record.status;
+  if (record.error !== undefined) meta.error = record.error;
+  if (record.denied_actions !== undefined) {
+    meta.denied_actions = record.denied_actions;
+  }
+  return meta;
+}
+
 function extractClaudeResultText(parsed: unknown): string | null {
   if (!Array.isArray(parsed)) {
     if (typeof parsed !== "object" || parsed === null) return null;
@@ -679,11 +721,14 @@ export async function draftReply(
   const { config, log, counters } = ctx;
   const startedAt = Date.now();
 
-  const stdinPayload = `${TWEET_DELIMITER_OPEN(tweet.tweet_id)}${tweet.tweet_text}${TWEET_DELIMITER_CLOSE}`;
+  const safeTweetText = tweet.tweet_text.replace(/<\/TWEET>/gi, "<\\/TWEET>");
+  const stdinPayload = `${TWEET_DELIMITER_OPEN(tweet.tweet_id)}${safeTweetText}${TWEET_DELIMITER_CLOSE}`;
   const isAgy = config.draftProvider === "agy";
   const args = isAgy
     ? [
         ...(config.draftModel ? ["--model", config.draftModel] : []),
+        "--settings",
+        AGY_DENY_SETTINGS,
         "--output-format",
         "json",
         "--disable-slash-commands",
@@ -800,6 +845,26 @@ export async function draftReply(
     return null;
   }
 
+  const agyMeta = extractAgyEnvelopeMeta(parsed);
+  if (agyMeta?.status !== undefined && agyMeta.status !== "SUCCESS") {
+    if (counters) counters.drafted_failed_exit += 1;
+    log(
+      JSON.stringify({
+        event: "draft_failed",
+        reason: "provider_error",
+        tweet_id: tweet.tweet_id,
+        status: agyMeta.status,
+        ...(agyMeta.error !== undefined ? { error: agyMeta.error } : {}),
+        ...(agyMeta.denied_actions !== undefined
+          ? { denied_actions: agyMeta.denied_actions }
+          : {}),
+        stderr_tail: stderr.slice(-500),
+        elapsed_ms: Date.now() - startedAt,
+      }),
+    );
+    return null;
+  }
+
   const resultText = extractClaudeResultText(parsed);
   if (Array.isArray(parsed) && resultText === null) {
     if (counters) counters.drafted_failed_invalid_json += 1;
@@ -826,6 +891,14 @@ export async function draftReply(
           reason: "result_not_json",
           tweet_id: tweet.tweet_id,
           result_tail: cleaned.slice(-200),
+          ...(agyMeta?.status !== undefined ? { status: agyMeta.status } : {}),
+          ...(agyMeta?.error !== undefined ? { error: agyMeta.error } : {}),
+          ...(agyMeta?.denied_actions !== undefined
+            ? { denied_actions: agyMeta.denied_actions }
+            : {}),
+          ...(stderr.trim().length > 0
+            ? { stderr_tail: stderr.slice(-500) }
+            : {}),
           elapsed_ms: Date.now() - startedAt,
         }),
       );
