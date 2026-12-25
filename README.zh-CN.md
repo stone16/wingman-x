@@ -67,9 +67,10 @@ Wingman-X 把你的 Obsidian 仓库变成一种社交互动的「超能力」。
 - Node.js **≥ 20** 与 npm **≥ 10**（本仓库使用 npm workspaces）。
 - 一个支持 MV3 的 **Chromium 内核浏览器**（Chrome、Brave、Edge —— 2023 年底
   及之后的版本）。
-- 一个带浏览器自动化 MCP 的 **MCP Agent 宿主**：
-  - Claude Code · OpenAI Codex CLI · Gemini CLI · 任意 MCP 宿主
-  - `chrome-devtools` MCP（首选）**或** Playwright MCP（等价）
+- 一个通过 `browser-harness` 复用现有已登录 `x.com` 标签页的 **Agent 宿主**
+  （`BU_NAME=default BH_REQUIRE_EXISTING_DAEMON=1`，配合
+  `stone16/orca-automations` 的 `bin/zdaily-lock`；绝不新起 Chrome 或新开标签页）：
+  - Claude Code · OpenAI Codex CLI · Gemini CLI · 任意 Agent 宿主
 - 一个 **已登录的 Twitter / X 账号**，登录在你将要使用的 Chrome 配置文件里。
   登录是一次性的手动步骤，不在 Agent 的职责范围内。
 
@@ -133,22 +134,11 @@ cp -R packages/sample-kb/* ~/.wingman-x/kb/
 
 ### 5. 运行发现
 
-**前置 —— 启动 Wingman-X 专用 Chrome 配置文件。** Agent 需要一个已登录的
-Chromium 来读取你的时间线。仓库内置了一个辅助脚本，会启动一个带远程调试、
-长期保存 Cookie 的专用 Chrome：
-
-```bash
-npm run launch-chrome
-```
-
-它会读取 `.env` 中的 `CHROME_EXECUTABLE`、`CHROME_PROFILE_DIR`、
-`CHROME_REMOTE_DEBUGGING_PORT` —— 见 [通过 `.env` 配置](#通过-env-配置)。
-首次运行会要你登录一次 twitter.com，之后该配置文件会保持登录状态。如果该端口
-上已有一个可调试的 Chrome，脚本会干净退出（不会重复启动）。
-
-如果你的 `chrome-devtools` MCP 已配置 `--browserUrl http://127.0.0.1:9223`
-（它会接管同一个实例），或者你更喜欢用 `--isolated` 临时浏览器并愿意每次都登录，
-可以跳过此步。
+**前置 —— 保持一个已登录的 X 标签页打开，且 `browser-harness` daemon 在运行。**
+抓取脚本绝不新起 Chrome 实例、不新开窗口或标签页，也不私自拉起 daemon。
+它通过 `BU_NAME=default BH_REQUIRE_EXISTING_DAEMON=1 BH_OWNER=<owner>`
+配合 `stone16/orca-automations` 的 `bin/zdaily-lock` 加锁，复用一个现有且
+无未发送草稿的 `x.com` **后台**标签页（前台可见标签页会被跳过），读取后自动回到原页面。
 
 然后选择你的 Agent 宿主：
 
@@ -189,9 +179,9 @@ Skill 源码：[`.claude/skills/discover-twitter-candidates/SKILL.md`](./.claude
 │  Gemini…)  │                      │            │                    └──────────────┘
 └────────────┘                      │ Candidate  │                           ▲
       │                             │  pool +    │  GET /candidates   ┌──────────────┐
-      │  通过 chrome-devtools /     │ state.json │ ─────────────────▶│ Popup +      │
-      │  Playwright MCP             │            │ ◀── POST :id/      │ background SW│
-      │  驱动 Chrome                │            │      action        │ (角标、系统  │
+      │  通过 browser-harness +     │ state.json │ ─────────────────▶│ Popup +      │
+      │  bin/zdaily-lock            │            │ ◀── POST :id/      │ background SW│
+      │  复用现有 X 标签页          │            │      action        │ (角标、系统  │
       ▼                             └────────────┘                    │  通知)       │
 ┌────────────┐                                                         └──────────────┘
 │ Browser    │
@@ -221,14 +211,16 @@ Skill 源码：[`.claude/skills/discover-twitter-candidates/SKILL.md`](./.claude
 
 ## 支持的 Agent 宿主
 
-任何带浏览器自动化 MCP 的 MCP 宿主都能用。已测试过的参考实现：
+任何能通过 `packages/agent-kit/scripts/scrape-x-*.ts` 调用现有
+`browser-harness` daemon（`BU_NAME=default BH_REQUIRE_EXISTING_DAEMON=1`）
+并遵守 `bin/zdaily-lock` 的宿主都能用；不会新起 Chrome 或新开标签页：
 
-| 宿主 | 浏览器 MCP | 状态 | 说明 |
+| 宿主 | 浏览器路径 | 状态 | 说明 |
 |---|---|---|---|
-| Claude Code | `chrome-devtools` MCP | 参考实现 | 仓库内附带 [`.claude/skills/discover-twitter-candidates/SKILL.md`](./.claude/skills/discover-twitter-candidates/SKILL.md)。 |
-| OpenAI Codex CLI | `chrome-devtools` MCP | 已支持 | 按 [`docs/agent-workflow.md`](./docs/agent-workflow.md) 操作；无需任何厂商专属代码。 |
-| Gemini CLI | `chrome-devtools` MCP | 已支持 | 与 Codex 相同，宿主间工具名一致。 |
-| 其他任意 MCP 宿主 | `chrome-devtools` 或 Playwright MCP | 已支持 | 线协议就是 HTTP + `Candidate` schema。在你的脚本里直接用 `@wingman-x/agent-kit`。 |
+| Claude Code | `browser-harness`（复用现有 X 标签页） | 参考实现 | 仓库内附带 [`.claude/skills/discover-twitter-candidates/SKILL.md`](./.claude/skills/discover-twitter-candidates/SKILL.md)。 |
+| OpenAI Codex CLI | `browser-harness`（复用现有 X 标签页） | 已支持 | 按 [`docs/agent-workflow.md`](./docs/agent-workflow.md) 操作；无需任何厂商专属代码。 |
+| Gemini CLI | `browser-harness`（复用现有 X 标签页） | 已支持 | 与 Codex 相同。 |
+| 其他任意 Agent 宿主 | `browser-harness`（复用现有 X 标签页） | 已支持 | 线协议就是 HTTP + `Candidate` schema。在你的脚本里直接用 `@wingman-x/agent-kit`。 |
 
 Agent 的要求归结为：
 
@@ -316,18 +308,15 @@ cp .env.template .env
 
 **加载优先级**（从高到低）：
 
-1. 真实进程环境变量 —— `CDP_URL=... npm run dev`、CI、shell 覆盖
+1. 真实进程环境变量 —— `PORT=... npm run dev`、CI、shell 覆盖
 2. `.env.local` —— 可选的二级覆盖（同样被 gitignore）
 3. `.env` —— 主要个人配置
 4. 代码中的硬编码默认值
 
 加载器是 [`scripts/load-env.mjs`](./scripts/load-env.mjs)，作为
 `packages/daemon/bin/dev.ts` 以及 `packages/agent-kit/scripts/` 下每个
-CDP/守护进程脚本的第一个副作用导入。`dotenv.config()` 不会覆盖已设置的变量，
+守护进程脚本的第一个副作用导入。`dotenv.config()` 不会覆盖已设置的变量，
 因此真实进程环境变量始终优先。
-
-含空格的值（如 macOS 上的 Chrome 路径）请加引号，这样 Node 的 `dotenv` 和
-bash 的 `source`（`scripts/launch-chrome.sh` 用到）都会把它解析为单个 token。
 
 ### 环境变量
 
@@ -337,12 +326,10 @@ bash 的 `source`（`scripts/launch-chrome.sh` 用到）都会把它解析为单
 | `WINGMAN_X_STATE_DIR` | `~/.wingman-x` | 覆盖状态目录（用于临时 / CI / 按配置文件隔离）。 |
 | `WINGMAN_X_EXT_ALLOWED_IDS` | *(未设置)* | 逗号分隔的 Chrome 扩展 ID。设置后，CORS ACAO 会被固定到这些扩展来源，其他来源的请求会被 403。**在共享 / 不可信开发机上推荐设置。** |
 | `DAEMON_PORT` | `53827` | 供 `agent-kit/scripts/*` 定位运行中的守护进程。 |
-| `CDP_URL` | `http://127.0.0.1:9223` | 供基于 CDP 的 Agent 脚本附着到浏览器。必须与 `CHROME_REMOTE_DEBUGGING_PORT` 一致；优先用 IPv4 回环地址，因为某些主机会把 `localhost` 解析成 `::1`，而 Chrome 只在 IPv4 上绑定调试端口。 |
-| `CHROME_EXECUTABLE` | `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` | 供 `npm run launch-chrome` 使用。Linux：`/usr/bin/google-chrome`；Windows：`C:\Program Files\Google\Chrome\Application\chrome.exe`。 |
-| `CHROME_PROFILE_DIR` | `$HOME/.wingman-x/chrome-profile` | 存放 Twitter Cookie 的专用 user-data-dir。**不是**你的默认 Chrome 配置文件。 |
-| `CHROME_REMOTE_DEBUGGING_PORT` | `9223` | 传给 Chrome 的 `--remote-debugging-port`。 |
+| `ORCA_AUTOMATIONS_DIR` | `~/dev/stone16/orca-automations` | 存放 `bin/zdaily-lock` 的目录，用于串行化 `browser-harness` 访问。 |
+| `WINGMAN_X_DAILY_LIMIT` | *（未设置）* | 每个本地自然日最多新增多少条候选，由守护进程对所有 agent 宿主统一强制。watcher 也只按剩余名额起草：最新优先，每个作者一条。对已有推文的重新 POST 不计数。 |
 | `WATCHER_DRAFT_TIMEOUT_MS` | `60000` | 单次 LLM 起草的最长时间，超时则 watcher 终止该子进程。 |
-| `WATCHER_SCRAPE_TIMEOUT_MS` | `60000` | 单次抓取运行的最长时间，超时则 watcher 终止该子进程。 |
+| `WATCHER_SCRAPE_TIMEOUT_MS` | `540000` | 单次抓取运行的最长时间，超时则 watcher 终止该子进程。 |
 | `WATCHER_FETCH_TIMEOUT_MS` | `10000` | watcher 向守护进程发起 POST/ack 调用的最长时间，超时则记录网络超时。 |
 
 ### 扩展侧设置

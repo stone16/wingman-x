@@ -396,3 +396,38 @@ describe("missing composer", () => {
     expect(ok).toBe(false);
   });
 });
+
+describe("X 2026-12 inline reply box (React-controlled <textarea>)", () => {
+  function mountTextarea(accepts: boolean): HTMLTextAreaElement {
+    const article = document.createElement("article");
+    const el = document.createElement("textarea");
+    el.setAttribute("aria-label", "Post your reply");
+    let state = "typed earlier";
+    el.value = state;
+    // A controlled input: React adopts or restores the value on `input`.
+    el.addEventListener("input", () => {
+      if (accepts) state = el.value;
+      el.value = state;
+    });
+    article.appendChild(el);
+    document.body.appendChild(article);
+    return el;
+  }
+
+  it("replaces the current text through an input event", async () => {
+    const el = mountTextarea(true);
+    expect(await fillReplyComposer(REPLY_TEXT)).toBe(true);
+    expect(el.value).toBe(REPLY_TEXT);
+  });
+
+  it("returns false when the host restores its own value", async () => {
+    const el = mountTextarea(false);
+    expect(await fillReplyComposer(REPLY_TEXT)).toBe(false);
+    expect(el.value).toBe("typed earlier");
+  });
+
+  it("ignores textareas outside a post", async () => {
+    document.body.appendChild(document.createElement("textarea"));
+    expect(await fillReplyComposer(REPLY_TEXT)).toBe(false);
+  });
+});

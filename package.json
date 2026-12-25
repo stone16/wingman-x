@@ -24,8 +24,7 @@
     "bump:patch": "node scripts/bump-version.mjs patch",
     "bump:minor": "node scripts/bump-version.mjs minor",
     "bump:major": "node scripts/bump-version.mjs major",
-    "bump:sync": "node scripts/bump-version.mjs sync",
-    "launch-chrome": "bash scripts/launch-chrome.sh"
+    "bump:sync": "node scripts/bump-version.mjs sync"
   },
   "dependencies": {
     "dotenv": "^16.4.7",

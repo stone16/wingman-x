@@ -6,27 +6,24 @@
  *   2. Engagement (avg views/likes per tweet)
  *   3. Interactivity (does the author reply to comments?)
  *
- * Outputs scored JSON to stdout. Runs concurrent browser tabs for speed.
+ * Outputs scored JSON to stdout. Visits profiles one at a time in an X tab the
+ * user already has open (see src/x-tab.ts; it never opens a browser or tab).
  *
  * Env:
- *   CDP_URL         — default http://127.0.0.1:9223
  *   HANDLES_FILE    — default ~/.twitter-helper/kb/selected-handles.txt
- *   CONCURRENCY     — parallel tabs, default 4
  *   PER_HANDLE_MS   — timeout per profile visit, default 12000
  *   SKIP_TIER1      — skip Tier 1 handles (already curated), default true
  *   OUTPUT_FILE     — write results here (in addition to stdout)
  */
 import "../../../scripts/load-env.mjs";
-import { chromium, type BrowserContext, type Page } from "playwright";
 import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import { scanInExistingXTab } from "../src/x-tab.js";
 
-const CDP_URL = process.env.CDP_URL ?? "http://127.0.0.1:9223";
 const HANDLES_FILE =
   process.env.HANDLES_FILE ??
   resolve(homedir(), ".twitter-helper/kb/selected-handles.txt");
-const CONCURRENCY = Number(process.env.CONCURRENCY ?? "2");
 const PER_HANDLE_MS = Number(process.env.PER_HANDLE_MS ?? "12000");
 const INTER_HANDLE_DELAY_MS = Number(process.env.INTER_HANDLE_DELAY_MS ?? "3000");
 const SKIP_TIER1 = process.env.SKIP_TIER1 !== "false";
@@ -83,89 +80,73 @@ function parseHandles(): { tier1: string[]; tier2: string[] } {
   return { tier1, tier2 };
 }
 
-async function evaluateHandle(
-  page: Page,
-  handle: string,
-): Promise<HandleScore | null> {
-  const url = `https://x.com/${handle}`;
-  try {
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: PER_HANDLE_MS });
-  } catch (err) {
-    log(`${handle}: goto failed - ${(err as Error).message.split("\n")[0]}`);
-    return null;
-  }
+/** Runs in the page. */
+function extractProfile(args: { handle: string }) {
+  const bioEl = document.querySelector('[data-testid="UserDescription"]');
+  const bio = bioEl?.textContent?.trim() ?? "";
 
-  try {
-    await page.waitForSelector('[data-testid="UserDescription"], article', {
-      timeout: 6000,
-    });
-    await page.waitForTimeout(800);
-  } catch {
-    log(`${handle}: page did not render profile or tweets`);
-    return null;
-  }
+  const articles = Array.from(document.querySelectorAll("article"));
+  const tweets: Array<{
+    text: string;
+    isReply: boolean;
+    authorIsHandle: boolean;
+    views: number;
+    likes: number;
+    retweets: number;
+    replies: number;
+  }> = [];
 
-  const data = await page.evaluate(
-    ({ handle: h }) => {
-      const bioEl = document.querySelector('[data-testid="UserDescription"]');
-      const bio = bioEl?.textContent?.trim() ?? "";
+  for (const art of articles) {
+    const statusLink = art.querySelector<HTMLAnchorElement>(
+      'a[id$="-time"][href*="/status/"], a[href*="/status/"][role="link"]',
+    );
+    const href = statusLink?.getAttribute("href") ?? "";
+    const m = href.match(/^\/([^/]+)\/status\/(\d+)/);
+    if (!m) continue;
 
-      const articles = Array.from(document.querySelectorAll("article"));
-      const tweets: Array<{
-        text: string;
-        isReply: boolean;
-        authorIsHandle: boolean;
-        views: number;
-        likes: number;
-        retweets: number;
-        replies: number;
-      }> = [];
+    const tweetAuthor = m[1].toLowerCase();
+    const authorIsHandle = tweetAuthor === args.handle.toLowerCase();
 
-      for (const art of articles) {
-        const statusLink = art.querySelector<HTMLAnchorElement>(
-          'a[href*="/status/"][role="link"]',
-        );
-        const href = statusLink?.getAttribute("href") ?? "";
-        const m = href.match(/^\/([^/]+)\/status\/(\d+)/);
-        if (!m) continue;
+    const textEl = art.querySelector(
+      '[id$="-text"], [data-testid="tweetText"]',
+    );
+    const text = textEl?.textContent?.trim() ?? "";
 
-        const tweetAuthor = m[1].toLowerCase();
-        const authorIsHandle = tweetAuthor === h.toLowerCase();
+    // Check if it's a reply (has "Replying to" or reply context)
+    const replyContext = art.querySelector(
+      '[id$="-social"], [data-testid="socialContext"]',
+    );
+    const replyingTo = art.textContent?.includes("Replying to") ?? false;
+    const isReply = replyingTo || (replyContext?.textContent?.includes("replied") ?? false);
 
-        const textEl = art.querySelector('[data-testid="tweetText"]');
-        const text = textEl?.textContent?.trim() ?? "";
-
-        // Check if it's a reply (has "Replying to" or reply context)
-        const replyContext = art.querySelector('[data-testid="socialContext"]');
-        const replyingTo = art.textContent?.includes("Replying to") ?? false;
-        const isReply = replyingTo || (replyContext?.textContent?.includes("replied") ?? false);
-
-        // Extract engagement metrics from aria-labels
-        let views = 0, likes = 0, retweets = 0, replies = 0;
-        const groups = art.querySelectorAll('[role="group"]');
-        for (const group of groups) {
-          const labels = group.querySelectorAll('[aria-label]');
-          for (const label of labels) {
-            const ariaLabel = label.getAttribute("aria-label") ?? "";
-            const viewMatch = ariaLabel.match(/(\d[\d,]*)\s*view/i);
-            const likeMatch = ariaLabel.match(/(\d[\d,]*)\s*like/i);
-            const rtMatch = ariaLabel.match(/(\d[\d,]*)\s*(?:repost|retweet)/i);
-            const replyMatch = ariaLabel.match(/(\d[\d,]*)\s*repl/i);
-            if (viewMatch) views = Number(viewMatch[1].replace(/,/g, ""));
-            if (likeMatch) likes = Number(likeMatch[1].replace(/,/g, ""));
-            if (rtMatch) retweets = Number(rtMatch[1].replace(/,/g, ""));
-            if (replyMatch) replies = Number(replyMatch[1].replace(/,/g, ""));
-          }
-        }
-
-        tweets.push({ text, isReply, authorIsHandle, views, likes, retweets, replies });
+    // Extract engagement metrics from aria-labels
+    let views = 0, likes = 0, retweets = 0, replies = 0;
+    const groups = art.querySelectorAll('[role="group"]');
+    for (const group of groups) {
+      const labels = group.querySelectorAll('[aria-label]');
+      for (const label of labels) {
+        const ariaLabel = label.getAttribute("aria-label") ?? "";
+        const viewMatch = ariaLabel.match(/(\d[\d,]*)\s*view/i);
+        const likeMatch = ariaLabel.match(/(\d[\d,]*)\s*like/i);
+        const rtMatch = ariaLabel.match(/(\d[\d,]*)\s*(?:repost|retweet)/i);
+        const replyMatch = ariaLabel.match(/(\d[\d,]*)\s*repl/i);
+        if (viewMatch) views = Number(viewMatch[1].replace(/,/g, ""));
+        if (likeMatch) likes = Number(likeMatch[1].replace(/,/g, ""));
+        if (rtMatch) retweets = Number(rtMatch[1].replace(/,/g, ""));
+        if (replyMatch) replies = Number(replyMatch[1].replace(/,/g, ""));
       }
+    }
 
-      return { bio, tweets };
-    },
-    { handle },
-  );
+    tweets.push({ text, isReply, authorIsHandle, views, likes, retweets, replies });
+  }
 
+  return { bio, tweets };
+}
+
+function scoreHandle(
+  handle: string,
+  data: ReturnType<typeof extractProfile>,
+): HandleScore {
   // Score AI relevance (0-40)
   const bioAiMatch = AI_BIO_STRONG.test(data.bio);
   const ownTweets = data.tweets.filter((t) => t.authorIsHandle && !t.isReply);
@@ -228,37 +209,6 @@ async function evaluateHandle(
   };
 }
 
-async function processWorker(
-  context: BrowserContext,
-  handles: string[],
-  workerId: number,
-  results: HandleScore[],
-): Promise<void> {
-  let page = await context.newPage();
-  for (let i = 0; i < handles.length; i++) {
-    const handle = handles[i];
-    log(`[w${workerId}] ${i + 1}/${handles.length}: @${handle}`);
-    try {
-      const score = await evaluateHandle(page, handle);
-      if (score !== null) {
-        results.push(score);
-      }
-      // Rate-limit friendly: base delay + jitter to spread requests
-      const jitter = Math.random() * 2000;
-      await page.waitForTimeout(INTER_HANDLE_DELAY_MS + jitter);
-    } catch (err) {
-      const msg = (err as Error).message ?? "";
-      if (msg.includes("closed") || msg.includes("Target")) {
-        log(`[w${workerId}] page crashed — reopening tab after cooldown`);
-        try { await page.close(); } catch { /* already dead */ }
-        await new Promise((r) => setTimeout(r, 5000));
-        page = await context.newPage();
-      }
-    }
-  }
-  try { await page.close(); } catch { /* ok */ }
-}
-
 function chunkArray<T>(arr: T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let i = 0; i < arr.length; i += size) {
@@ -270,53 +220,75 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
 (async () => {
   const { tier1, tier2 } = parseHandles();
   const handles = SKIP_TIER1 ? tier2 : [...tier1, ...tier2];
-  const estSeconds = (handles.length / CONCURRENCY) * ((INTER_HANDLE_DELAY_MS + PER_HANDLE_MS) / 1000);
-  log(`${handles.length} handles to evaluate (${CONCURRENCY} concurrent tabs, ${INTER_HANDLE_DELAY_MS}ms delay)`);
-  log(`estimated time: ~${Math.ceil(estSeconds / 60)} minutes`);
+  log(`${handles.length} handles to evaluate, one at a time`);
 
-  const browser = await chromium.connectOverCDP(CDP_URL, { timeout: 60_000 });
-  try {
-    const contexts = browser.contexts();
-    if (contexts.length === 0) {
-      throw new Error("No browser contexts found — is Chrome running with a profile?");
-    }
-    const ctx = contexts[0];
-    const results: HandleScore[] = [];
-
-    // Split handles across workers
-    const chunkSize = Math.ceil(handles.length / CONCURRENCY);
-    const chunks = chunkArray(handles, chunkSize);
-
-    log(`starting ${chunks.length} workers...`);
-    await Promise.all(
-      chunks.map((chunk, i) => processWorker(ctx, chunk, i, results)),
-    );
-
-    // Sort by total score descending
-    results.sort((a, b) => b.total - a.total);
-
-    const output = {
-      evaluated_at: new Date().toISOString(),
-      total_evaluated: results.length,
-      criteria: {
-        ai_relevance: "Bio + tweet content AI keyword density (0-40)",
-        engagement: "Average views per tweet (0-35)",
-        interactivity: "Author replies to others + receives replies (0-25)",
-      },
-      results,
-    };
-
-    const json = JSON.stringify(output, null, 2);
-    process.stdout.write(json + "\n");
-    writeFileSync(OUTPUT_FILE, json + "\n", "utf-8");
-    log(`results written to ${OUTPUT_FILE}`);
-    log(`top 20:`);
-    for (const r of results.slice(0, 20)) {
+  // Batches keep each hold of the shared Chrome lock well under its 30-minute lease.
+  const results: HandleScore[] = [];
+  let incomplete = false;
+  for (const batch of chunkArray(handles, 30)) {
+    let profiles: (ReturnType<typeof extractProfile> | null)[];
+    try {
+      profiles = await scanInExistingXTab({
+        pages: batch.map((handle) => ({
+          url: `https://x.com/${handle}`,
+          args: { handle },
+        })),
+        ready:
+          "document.querySelector('[data-testid=\"UserDescription\"], article') !== null",
+        extract: extractProfile,
+        pageMs: PER_HANDLE_MS,
+        pauseMs: INTER_HANDLE_DELAY_MS,
+        budgetMs: 15 * 60_000,
+      });
+    } catch (err) {
       log(
-        `  ${r.handle.padEnd(20)} total=${r.total} ai=${r.ai_relevance} eng=${r.engagement} int=${r.interactivity} views=${r.details.avg_views}`,
+        `batch failed (${(err as Error).message}); keeping ${results.length} earlier results`,
       );
+      incomplete = true;
+      break;
     }
-  } finally {
-    await browser.close().catch(() => {});
+    profiles.forEach((profile, i) => {
+      const handle = batch[i];
+      if (profile !== null && handle !== undefined) {
+        results.push(scoreHandle(handle, profile));
+      }
+    });
+    log(`${results.length}/${handles.length} evaluated`);
+    if (profiles.length < batch.length) {
+      log("scan stopped early — writing partial results without overwriting pool");
+      incomplete = true;
+      break;
+    }
   }
-})();
+
+  // Sort by total score descending
+  results.sort((a, b) => b.total - a.total);
+
+  const output = {
+    evaluated_at: new Date().toISOString(),
+    total_evaluated: results.length,
+    incomplete,
+    criteria: {
+      ai_relevance: "Bio + tweet content AI keyword density (0-40)",
+      engagement: "Average views per tweet (0-35)",
+      interactivity: "Author replies to others + receives replies (0-25)",
+    },
+    results,
+  };
+
+  const json = JSON.stringify(output, null, 2);
+  const targetFile = incomplete ? `${OUTPUT_FILE}.partial` : OUTPUT_FILE;
+  process.stdout.write(json + "\n");
+  writeFileSync(targetFile, json + "\n", "utf-8");
+  log(`results written to ${targetFile}`);
+  log(`top 20:`);
+  for (const r of results.slice(0, 20)) {
+    log(
+      `  ${r.handle.padEnd(20)} total=${r.total} ai=${r.ai_relevance} eng=${r.engagement} int=${r.interactivity} views=${r.details.avg_views}`,
+    );
+  }
+})().catch((err: Error) => {
+  process.stderr.write(`ERROR: ${err.message}
+`);
+  process.exit(1);
+});

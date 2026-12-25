@@ -1,7 +1,8 @@
 #!/usr/bin/env tsx
 /**
  * scrape-x-handles.ts — load every-run handles from the WingmanX KB,
- * open their profile page (https://x.com/<handle>), extract latest N tweets
+ * visit their profile pages in an X tab the user already has open (see
+ * src/x-tab.ts; it never opens a browser or tab), extract latest N tweets
  * (excluding pinned/reposts/replies on a best-effort basis), and
  * emit a single JSON array of RawTweet tuples to stdout.
  *
@@ -11,7 +12,6 @@
  * effects by introducing fresh sources every run.
  *
  * Env:
- *   CDP_URL            — default http://127.0.0.1:9223
  *   EVALUATION_FILE    — default ~/.twitter-helper/handle-evaluation.json
  *   PER_HANDLE         — how many tweets per handle, default 3
  *   PER_HANDLE_MS      — per-handle time budget, default 8000
@@ -21,14 +21,17 @@
  *   MIN_EVAL_SCORE     — minimum evaluation score to be eligible, default 30
  */
 import "../../../scripts/load-env.mjs";
-import { chromium, type Page } from "playwright";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { createKBLoader } from "../src/kb-loader.js";
+import {
+  extractProfileTweets,
+  type RawTweet,
+} from "../src/extract-profile-tweets.js";
 import { selectScrapeHandles } from "../src/scrape-handles.js";
+import { scanInExistingXTab } from "../src/x-tab.js";
 
-const CDP_URL = process.env.CDP_URL ?? "http://127.0.0.1:9223";
 const EVALUATION_FILE =
   process.env.EVALUATION_FILE ??
   resolve(homedir(), ".twitter-helper/handle-evaluation.json");
@@ -38,14 +41,6 @@ const MAX_HANDLES = Number(process.env.MAX_HANDLES ?? "35");
 const ROTATION_SAMPLE = Number(process.env.ROTATION_SAMPLE ?? "15");
 const ROTATION_POOL_SIZE = Number(process.env.ROTATION_POOL_SIZE ?? "100");
 const MIN_EVAL_SCORE = Number(process.env.MIN_EVAL_SCORE ?? "30");
-
-interface RawTweet {
-  tweet_id: string;
-  tweet_url: string;
-  author_handle: string;
-  tweet_text: string;
-  is_repost?: boolean;
-}
 
 function log(s: string) {
   process.stderr.write(`[handles] ${s}\n`);
@@ -114,115 +109,32 @@ async function loadHandles(): Promise<string[]> {
   return combined.slice(0, MAX_HANDLES);
 }
 
-async function scrapeHandle(
-  page: Page,
-  handle: string,
-): Promise<RawTweet[]> {
-  const url = `https://x.com/${handle}`;
-  try {
-    await page.goto(url, {
-      waitUntil: "domcontentloaded",
-      timeout: PER_HANDLE_MS,
-    });
-  } catch (err) {
-    log(`${handle} goto failed: ${(err as Error).message.split("\n")[0]}`);
-    return [];
-  }
-
-  // Wait briefly for tweet articles to hydrate
-  try {
-    await page.waitForSelector("article", { timeout: 5000 });
-    await page.waitForTimeout(700);
-  } catch {
-    log(`${handle}: no articles rendered within 5s — skipping`);
-    return [];
-  }
-
-  const tweets = await page.evaluate(
-    ({ expectedHandle, limit }) => {
-      const seen = new Set<string>();
-      const out: {
-        tweet_id: string;
-        tweet_url: string;
-        author_handle: string;
-        tweet_text: string;
-        is_repost: boolean;
-      }[] = [];
-      const articles = Array.from(document.querySelectorAll("article"));
-      for (const art of articles) {
-        // Profile pages render the handle's own tweets AND reposts
-        // (reposts show the originator, not the profile). Detect
-        // reposts via the "reposted" / "转推" affordance.
-        const repostBanner =
-          art.querySelector('[data-testid="socialContext"]')?.textContent ??
-          "";
-        const isRepost =
-          /repost/i.test(repostBanner) || /转推|转贴/i.test(repostBanner);
-        const statusLink = art.querySelector<HTMLAnchorElement>(
-          'a[href*="/status/"][role="link"]',
-        );
-        const href = statusLink?.getAttribute("href") ?? "";
-        const m = href.match(/^\/([^/]+)\/status\/(\d+)/);
-        if (!m) continue;
-        const tweetAuthor = m[1]!;
-        const tweetId = m[2]!;
-        // On a profile page, we only want ORIGINAL tweets from that
-        // handle — skip reposts and any article that surfaces a
-        // different author.
-        if (isRepost) continue;
-        if (tweetAuthor.toLowerCase() !== expectedHandle.toLowerCase())
-          continue;
-        if (seen.has(tweetId)) continue;
-        seen.add(tweetId);
-        const textEl = art.querySelector('[data-testid="tweetText"]');
-        const fallbackText = art.querySelector("[lang]");
-        const tweetText = (
-          textEl?.textContent ??
-          fallbackText?.textContent ??
-          ""
-        ).trim();
-        if (!tweetText) continue;
-        out.push({
-          tweet_id: tweetId,
-          tweet_url: `https://x.com${href.split(/[?#]/)[0]}`,
-          author_handle: "@" + tweetAuthor,
-          tweet_text: tweetText,
-          is_repost: false,
-        });
-        if (out.length >= limit) break;
-      }
-      return out;
-    },
-    { expectedHandle: handle, limit: PER_HANDLE },
-  );
-
-  log(`${handle}: extracted ${tweets.length}`);
-  return tweets;
-}
-
 (async () => {
   const handles = await loadHandles();
-  log(`attaching to ${CDP_URL}`);
   log(`${handles.length} handles, ${PER_HANDLE}/handle`);
 
-  const browser = await chromium.connectOverCDP(CDP_URL);
-  try {
-    const ctx = browser.contexts()[0];
-    if (ctx === undefined) {
-      throw new Error("no browser context available from CDP session");
-    }
-    const page = await ctx.newPage();
+  const perHandle = await scanInExistingXTab({
+    pages: handles.map((handle) => ({
+      url: `https://x.com/${handle}`,
+      args: { expectedHandle: handle, limit: PER_HANDLE },
+    })),
+    ready: "document.querySelector('article') !== null",
+    extract: extractProfileTweets,
+    pageMs: PER_HANDLE_MS,
+  });
+  perHandle.forEach((tweets, i) =>
+    log(`${handles[i]}: ${tweets?.length ?? "no articles rendered"}`),
+  );
 
-    const all: RawTweet[] = [];
-    for (const handle of handles) {
-      const tweets = await scrapeHandle(page, handle);
-      all.push(...tweets);
-    }
-
-    await page.close();
-    log(`total: ${all.length} tweets from ${handles.length} handles`);
-    process.stdout.write(JSON.stringify(all, null, 2) + "\n");
-  } finally {
-    await browser.close().catch(() => {});
+  const all: RawTweet[] = perHandle.flatMap((tweets) => tweets ?? []);
+  log(`total: ${all.length} tweets from ${perHandle.length}/${handles.length} handles`);
+  if (all.length === 0 && handles.length > 0) {
+    throw new Error(
+      "DOM_CHURN: 0 tweets extracted — X selectors changed, or that tab is signed out.",
+    );
   }
-})();
+  process.stdout.write(JSON.stringify(all, null, 2) + "\n");
+})().catch((err: Error) => {
+  process.stderr.write(`ERROR: ${err.message}\n`);
+  process.exit(1);
+});

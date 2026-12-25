@@ -14,18 +14,18 @@ must produce; the client handles the wire protocol.
 
 ## Browser Requirements
 
-The production scraper attaches to a real Chromium instance through the Chrome
-DevTools Protocol at `http://127.0.0.1:9223` by default. Start that browser with
-the repo helper before running discovery:
+The production scraper reuses an already-open, logged-in `x.com` tab through
+the existing `browser-harness` daemon (`BU_NAME=default`,
+`BH_REQUIRE_EXISTING_DAEMON=1`, `BH_OWNER=<owner>`), guarded by
+`stone16/orca-automations` `bin/zdaily-lock`.
 
-```bash
-npm run launch-chrome
-```
-
-The scraper entrypoints live in `packages/agent-kit/scripts/scrape-x-*.ts`.
-They use Playwright's `chromium.connectOverCDP()` against `CDP_URL` (default
-`:9223`), then extract tweets from an already logged-in Twitter / X profile.
-Logging in is a one-time user action outside the scraper's scope.
+The scraper entrypoints live in `packages/agent-kit/scripts/scrape-x-*.ts` and
+call `scanInExistingXTab` (`packages/agent-kit/src/x-tab.ts` +
+`packages/agent-kit/scripts/x_tab.py`). They **never** launch Chrome, open a
+window or new tab, call `new_tab`/`switch_tab`/`current_tab`, or start the
+`browser-harness` daemon. Logging in and keeping one `x.com` **background**
+tab open (without unsent composer text) are user steps outside the scraper's
+scope.
 
 Network access is also needed so the agent's HTTP client (agent-kit) can reach
 `http://localhost:<daemon-port>`. The daemon binds in the 53827..53836 range;
@@ -48,9 +48,12 @@ order (or, if it knows the port from an earlier run, reads it from
    Remember the returned IDs; you'll ack them after a successful POST
    in step 7. See [Pull-signal protocol](#pull-signal-protocol) below
    for the full rules.
-3. **Attach to Chrome via CDP.** The production scraper uses `CDP_URL`
-   (default `http://127.0.0.1:9223`) and the `scrape-x-*.ts` scripts under
-   `packages/agent-kit/scripts/`.
+3. **Reuse an existing X tab via `browser-harness`.** The production scraper
+   runs `packages/agent-kit/scripts/scrape-x-*.ts`, which acquires
+   `bin/zdaily-lock` and attaches to one free `x.com` tab via
+   `BU_NAME=default BH_REQUIRE_EXISTING_DAEMON=1`. If the daemon is down or no
+   free X tab is open, stop and report instead of starting Chrome or opening a
+   tab.
 4. **Collect tweet candidates.** The scraper reads every-run handles from the
    WingmanX KB `handles.md`, applies the rotation pool from
    `~/.wingman-x/handle-evaluation.json`, opens each profile, and emits

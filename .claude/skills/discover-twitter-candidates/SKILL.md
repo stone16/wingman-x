@@ -11,9 +11,11 @@ Follow the instructions in [../../../docs/agent-workflow.md](../../../docs/agent
 
 - Read `tone.md` and `handles.md` from `~/.wingman-x/kb/`; select only
   `library/` notes relevant to the candidate topics.
-- Attach to an already-logged-in Chrome profile through CDP
-  (`CDP_URL`, default `http://127.0.0.1:9223`) and use the
-  `packages/agent-kit/scripts/scrape-x-*.ts` scraper path.
+- Read inside an already-open, logged-in `x.com` tab via `browser-harness`
+  (`BU_NAME=default BH_REQUIRE_EXISTING_DAEMON=1 BH_OWNER=<owner>`) using
+  `packages/agent-kit/scripts/scrape-x-*.ts` (acquires `bin/zdaily-lock`
+  from `stone16/orca-automations`). Never launch Chrome, open a new tab,
+  call `new_tab`/`switch_tab`/`current_tab`, or start the daemon.
 - **On start, check for pending pull-signals**:
   `createDaemonClient(port).listSignals({ kind: "discovery_requested",
   status: "pending" })`. The extension's "Request discovery" button

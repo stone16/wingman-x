@@ -141,9 +141,8 @@ At any point you can dismiss a candidate (🗑️) or ask the agent to regenerat
 
 - Node.js **≥ 20** and npm **≥ 10** (this repo uses npm workspaces).
 - A **Chromium-based browser** with MV3 support (Chrome, Brave, Edge — late-2023 or newer).
-- An **MCP-capable agent host** with a browser-automation MCP:
-  - Claude Code · OpenAI Codex CLI · Gemini CLI · any MCP host
-  - `chrome-devtools` MCP (primary) **or** Playwright MCP (equivalent)
+- An **MCP-capable agent host** using `browser-harness` (existing daemon + logged-in `x.com` tab under `stone16/orca-automations`'s `bin/zdaily-lock` — never launches a new Chrome instance or opens new tabs).
+  - Claude Code · OpenAI Codex CLI · Gemini CLI · any agent host
 - A **Twitter / X account logged in** in the Chrome profile you'll use. Logging in is a one-time manual step outside the agent's scope.
 
 ### 1. Clone and install
@@ -203,24 +202,13 @@ pulls from when picking what to reply to.
 
 ### 5. Run discovery
 
-**Prereq — launch the Wingman-X Chrome profile.** The agent needs a
-logged-in Chromium to read your timeline. The repo ships a helper that
-boots a dedicated, persistently cookied Chrome with remote debugging on:
-
-```bash
-npm run launch-chrome
-```
-
-This reads `.env` for `CHROME_EXECUTABLE`, `CHROME_PROFILE_DIR`, and
-`CHROME_REMOTE_DEBUGGING_PORT` — see [Configuration via `.env`](#configuration-via-env).
-The first run will ask you to sign in to twitter.com **once**; from then
-on the profile keeps the session. If a debuggable Chrome is already up on
-that port, the script exits cleanly (no double-launch).
-
-Skip this step if your `chrome-devtools` MCP is configured with
-`--browserUrl http://127.0.0.1:9223` (it will attach to the same
-instance), or if you prefer an `--isolated` ephemeral browser and are
-comfortable signing in on every run.
+**Prereq — keep one logged-in X tab open with `browser-harness` running.**
+Scrapers never launch a new Chrome instance, open a new window/tab, or start
+the `browser-harness` daemon. They attach to one existing, logged-in `x.com`
+tab (must be a background tab without unsent composer text) via
+`BU_NAME=default BH_REQUIRE_EXISTING_DAEMON=1 BH_OWNER=<owner>` under
+`stone16/orca-automations`'s `bin/zdaily-lock`, read the pages, and navigate
+that tab back to its original URL.
 
 Then pick your agent host:
 
@@ -263,9 +251,9 @@ and extension never phone home.
 │  Gemini…)  │                      │            │                    └──────────────┘
 └────────────┘                      │ Candidate  │                           ▲
       │                             │  pool +    │  GET /candidates   ┌──────────────┐
-      │  drives Chrome via          │ state.json │ ─────────────────▶│ Popup +      │
-      │  chrome-devtools /          │            │ ◀── POST :id/      │ background SW│
-      │  Playwright MCP             │            │      action        │ (badge, OS   │
+      │  reads existing X tab via   │ state.json │ ─────────────────▶│ Popup +      │
+      │  browser-harness +          │            │ ◀── POST :id/      │ background SW│
+      │  bin/zdaily-lock            │            │      action        │ (badge, OS   │
       ▼                             └────────────┘                    │  notifs)     │
 ┌────────────┐                                                         └──────────────┘
 │ Browser    │
@@ -293,15 +281,17 @@ and extension never phone home.
 
 ## Supported agent hosts
 
-Any MCP host with a browser-automation MCP will work. The reference
-implementations tested against are:
+Any agent host that can invoke `packages/agent-kit/scripts/scrape-x-*.ts`
+against the existing `browser-harness` daemon (`BU_NAME=default`,
+`BH_REQUIRE_EXISTING_DAEMON=1`) under `bin/zdaily-lock` will work. No host
+launches Chrome or opens new tabs.
 
-| Host | Browser MCP | Status | Notes |
+| Host | Browser path | Status | Notes |
 |---|---|---|---|
-| Claude Code | `chrome-devtools` MCP | Reference | Ships with [`.claude/skills/discover-twitter-candidates/SKILL.md`](./.claude/skills/discover-twitter-candidates/SKILL.md) in this repo. |
-| OpenAI Codex CLI | `chrome-devtools` MCP | Supported | Follow [`docs/agent-workflow.md`](./docs/agent-workflow.md); no vendor-specific code required. |
-| Gemini CLI | `chrome-devtools` MCP | Supported | Same as Codex. Tool names identical between hosts. |
-| Any other MCP host | `chrome-devtools` or Playwright MCP | Supported | The wire contract is HTTP + the `Candidate` schema. Use `@wingman-x/agent-kit` directly from your script. |
+| Claude Code | `browser-harness` (existing X tab) | Reference | Ships with [`.claude/skills/discover-twitter-candidates/SKILL.md`](./.claude/skills/discover-twitter-candidates/SKILL.md) in this repo. |
+| OpenAI Codex CLI | `browser-harness` (existing X tab) | Supported | Follow [`docs/agent-workflow.md`](./docs/agent-workflow.md); no vendor-specific code required. |
+| Gemini CLI | `browser-harness` (existing X tab) | Supported | Same as Codex. |
+| Any other agent host | `browser-harness` (existing X tab) | Supported | The wire contract is HTTP + the `Candidate` schema. Use `@wingman-x/agent-kit` directly from your script. |
 
 The agent's requirements boil down to:
 
@@ -373,7 +363,7 @@ All state is **local** and lives under `~/.wingman-x/` by default.
 
 ### Configuration via `.env`
 
-Personal config (Chrome path, profile dir, debug port, daemon port) lives
+Personal config (daemon port, daily limit, scan bounds) lives
 in a gitignored `.env` at the repo root, with [`.env.template`](./.env.template)
 as the committed reference. Copy once and edit:
 
@@ -383,19 +373,15 @@ cp .env.template .env
 
 **Loading hierarchy** (highest priority first):
 
-1. Real process env — `CDP_URL=... npm run dev`, CI, shell overrides
+1. Real process env — `PORT=... npm run dev`, CI, shell overrides
 2. `.env.local` — optional secondary overrides (also gitignored)
 3. `.env` — primary personal config
 4. Hardcoded defaults in the code
 
 The loader is [`scripts/load-env.mjs`](./scripts/load-env.mjs) — imported as
 the first side-effectful import by `packages/daemon/bin/dev.ts` and every
-CDP/daemon script under `packages/agent-kit/scripts/`. `dotenv.config()`
+daemon script under `packages/agent-kit/scripts/`. `dotenv.config()`
 does not overwrite already-set vars, so real process env always wins.
-
-Quote values that contain spaces (e.g. the macOS Chrome path) so both
-Node's `dotenv` and bash's `source` (used by `scripts/launch-chrome.sh`)
-parse them as a single token.
 
 ### Environment variables
 
@@ -405,12 +391,10 @@ parse them as a single token.
 | `WINGMAN_X_STATE_DIR` | `~/.wingman-x` | Override state dir (useful for scratch / CI / per-profile). |
 | `WINGMAN_X_EXT_ALLOWED_IDS` | *(unset)* | Comma-separated Chrome extension IDs. When set, CORS ACAO is pinned to those extension origins and requests from other origins are 403'd. **Recommended for shared / hostile dev machines.** |
 | `DAEMON_PORT` | `53827` | Used by `agent-kit/scripts/*` to target the running daemon. |
-| `CDP_URL` | `http://127.0.0.1:9223` | Used by CDP-based agent scripts to attach to the browser. Must match `CHROME_REMOTE_DEBUGGING_PORT`; prefer IPv4 loopback because some hosts resolve `localhost` to `::1` while Chrome binds the debugging port on IPv4 only. |
-| `CHROME_EXECUTABLE` | `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` | Consumed by `npm run launch-chrome`. Linux: `/usr/bin/google-chrome`. Windows: `C:\Program Files\Google\Chrome\Application\chrome.exe`. |
-| `CHROME_PROFILE_DIR` | `$HOME/.wingman-x/chrome-profile` | Dedicated user-data-dir where Twitter cookies live. **Not** your default Chrome profile. |
-| `CHROME_REMOTE_DEBUGGING_PORT` | `9223` | `--remote-debugging-port` passed to Chrome. |
+| `ORCA_AUTOMATIONS_DIR` | `~/dev/stone16/orca-automations` | Directory containing `bin/zdaily-lock` used to serialize `browser-harness` access. |
+| `WINGMAN_X_DAILY_LIMIT` | *(unset)* | Max new candidates per local calendar day, enforced by the daemon for every agent host. The watcher also drafts at most the remaining number: newest first, one per author. Re-posts of a known tweet are not counted. |
 | `WATCHER_DRAFT_TIMEOUT_MS` | `60000` | Max time for one LLM draft before the watcher terminates that child process. |
-| `WATCHER_SCRAPE_TIMEOUT_MS` | `60000` | Max time for one scraper run before the watcher terminates that child process. |
+| `WATCHER_SCRAPE_TIMEOUT_MS` | `540000` | Max time for one scraper run before the watcher terminates that child process. |
 | `WATCHER_FETCH_TIMEOUT_MS` | `10000` | Max time for watcher POST/ack calls to the daemon before logging a network timeout. |
 
 ### Extension-side settings

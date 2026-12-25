@@ -10,7 +10,9 @@
  *        a. `[data-testid="tweetTextarea_0"]` — Twitter's stable hook.
  *        b. `article [contenteditable="true"]` — fallback if they ever
  *           rename the testid within a tweet-detail page.
- *        c. Last-ditch: any `[contenteditable="true"]` on the page.
+ *        c. `article textarea` — X's 2026-12 web client renders the inline
+ *           reply box as a plain React-controlled `<textarea>`, no testid.
+ *        d. Last-ditch: any `[contenteditable="true"]` on the page.
  *   2. Focus it and select the current contents so the insertion
  *      REPLACES rather than appends.
  *   3. Dispatch a synthetic `paste` event carrying the text via a
@@ -78,6 +80,9 @@ export function findComposer(
   );
   if (withinArticle !== null) return withinArticle;
 
+  const textarea = root.querySelector<HTMLElement>("article textarea");
+  if (textarea !== null) return textarea;
+
   const anyEditable = root.querySelector<HTMLElement>(
     '[contenteditable="true"]',
   );
@@ -96,6 +101,23 @@ export async function fillReplyComposer(
   if (el === null) return false;
 
   el.focus();
+
+  if (el instanceof HTMLTextAreaElement) {
+    // Content scripts run in an isolated world, so this reaches the native
+    // setter rather than React's value tracker; the `input` event then makes
+    // React adopt the new value.
+    el.value = text;
+    el.dispatchEvent(
+      new InputEvent("input", {
+        inputType: "insertText",
+        data: text,
+        bubbles: true,
+      }),
+    );
+    // React restores its own value if it rejected the edit; look after that.
+    await waitOneFrame(root);
+    return isDesiredFinalText(el.value, text);
+  }
 
   // Select all existing contents so the insertion REPLACES rather than
   // appends. A pristine Twitter composer is empty — but a user may

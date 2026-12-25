@@ -112,6 +112,22 @@ function extAllowList(): ReadonlySet<string> | undefined {
 }
 
 /**
+ * `WINGMAN_X_DAILY_LIMIT` caps how many NEW candidates are accepted per
+ * local calendar day. Unset = unlimited. A malformed value throws so a typo
+ * cannot silently remove the cap.
+ */
+function readDailyLimit(): number {
+  const raw = process.env.WINGMAN_X_DAILY_LIMIT;
+  if (raw === undefined) return Infinity;
+  if (!/^\d+$/.test(raw.trim())) {
+    throw new Error(
+      `WINGMAN_X_DAILY_LIMIT must be a non-negative integer, got ${JSON.stringify(raw)}`,
+    );
+  }
+  return Number(raw);
+}
+
+/**
  * Content-scripts inherit their host page's origin for CORS, so the
  * daemon must also allow the pages the extension is active on:
  * production twitter.com / x.com and E2E-test localhost fixtures.
@@ -130,6 +146,7 @@ export async function buildServer(
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: options.logger === true });
   const now = options.now ?? (() => new Date());
+  const dailyLimit = readDailyLimit();
 
   await app.register(cors, {
     origin: (origin, cb) => {
@@ -211,7 +228,13 @@ export async function buildServer(
       return reply.code(400).send(invalidRequest(parsed.error));
     }
 
-    const now = new Date().toISOString();
+    const receivedAt = now();
+    const today = receivedAt.toDateString();
+    let remainingToday =
+      dailyLimit -
+      Object.values(state.candidates).filter(
+        (c) => new Date(c.created_at).toDateString() === today,
+      ).length;
     let stored = 0;
     // Track which incoming candidates are NEW (not already in state) —
     // only those trigger candidate_added events. Re-POSTs / redrafts
@@ -224,7 +247,16 @@ export async function buildServer(
     }> = [];
     for (const input of parsed.data.candidates) {
       const existing = state.candidates[input.tweet_id];
-      const merged = mergeCandidate(existing, input, now);
+      if (existing === undefined) {
+        if (remainingToday <= 0) continue;
+        remainingToday -= 1;
+      }
+      const merged = mergeCandidate(
+        existing,
+        // Under a cap the server clock decides the day, not the caller.
+        dailyLimit === Infinity ? input : { ...input, created_at: undefined },
+        receivedAt.toISOString(),
+      );
       state.candidates[input.tweet_id] = merged;
       stored += 1;
       if (existing === undefined) {

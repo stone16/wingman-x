@@ -833,6 +833,75 @@ describe("runDiscovery — happy path", () => {
   });
 });
 
+describe("runDiscovery — dailyLimit", () => {
+  const tweet = (id: string, author: string) => ({
+    tweet_id: id,
+    tweet_url: `https://x.com/${author}/status/${id}`,
+    author_handle: `@${author}`,
+    tweet_text: `tweet ${id}`,
+  });
+  const stored = (id: string, author: string, created_at: string) => ({
+    ...tweet(id, author),
+    id,
+    suggested_reply: "r",
+    match_reason: "m",
+    match_category: "topic",
+    kb_refs: [],
+    created_at,
+    status: "pending",
+    status_updated_at: created_at,
+  });
+
+  async function run(existing: unknown): Promise<string[]> {
+    (spawn as unknown as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) =>
+      cmd === "tsx"
+        ? makeFakeChild({
+            stdout: JSON.stringify([
+              tweet("100", "alice"), // older than alice's 105
+              tweet("105", "alice"),
+              tweet("103", "bob"),
+              tweet("104", "carol"), // already in the daemon
+              tweet("110", "Dave"), // Dave was already pushed today
+              tweet("101", "erin"),
+            ]),
+            exitCode: 0,
+          })
+        : makeFakeChild({ stdout: validReplyFieldsJson, exitCode: 0 }),
+    );
+    const posted: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((async (url: string, init?: RequestInit) => {
+      if (url.includes("/tweet_pool/top")) {
+        return Response.json({ tweets: [tweet("999", "viral")] });
+      }
+      if (url.endsWith("/candidates")) {
+        if (init?.method !== "POST") return Response.json(existing);
+        posted.push(JSON.parse(String(init.body)).candidates[0].tweet_id);
+        return Response.json({ stored: 1 });
+      }
+      return Response.json({ status: "acked" });
+    }) as unknown as typeof fetch);
+    await runDiscovery(
+      { id: "sig-limit", kind: "discovery_requested", created_at: "x" },
+      { config: { ...baseConfig, dailyLimit: 3 }, counters: emptyCounters(), log: () => {} },
+    );
+    return posted;
+  }
+
+  it("drafts only what is left today: newest unseen tweet per author, handles before viral", async () => {
+    const posted = await run({
+      candidates: [
+        stored("104", "carol", "2020-01-01T00:00:00.000Z"),
+        stored("90", "dave", new Date().toISOString()),
+      ],
+    });
+    expect(posted).toEqual(["105", "103"]);
+  });
+
+  it("drafts nothing when today's count cannot be read", async () => {
+    expect(await run({ candidates: [{ broken: true }] })).toEqual([]);
+  });
+});
+
 describe("runDiscovery — failure paths", () => {
   it("a) draft_timeout: kills child with SIGTERM and counts toward drafted_failed_timeout", async () => {
     (spawn as unknown as ReturnType<typeof vi.fn>)

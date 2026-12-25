@@ -52,7 +52,7 @@ const LEGACY_KB_DIR = join(homedir(), ".twitter-helper", "kb");
 const PORT_START = 53827;
 const PORT_END = 53836;
 const DEFAULT_DRAFT_TIMEOUT_MS = 60_000;
-const DEFAULT_SCRAPE_TIMEOUT_MS = 60_000;
+const DEFAULT_SCRAPE_TIMEOUT_MS = 9 * 60_000;
 const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
 const SUMMARY_EVERY_N = 5;
 const DAEMON_IDENTITY_HEADER = "x-twitter-helper-daemon";
@@ -256,6 +256,10 @@ async function main(): Promise<void> {
     draftTimeoutMs,
     scrapeTimeoutMs,
     fetchTimeoutMs,
+    dailyLimit:
+      process.env.WINGMAN_X_DAILY_LIMIT === undefined
+        ? undefined
+        : parsePositiveNumberEnv("WINGMAN_X_DAILY_LIMIT", 0),
     // Use the local tsx binary to drive the scraper. Resolve relative to
     // the repo's node_modules so the watcher works regardless of CWD.
     scrapeCommand:
