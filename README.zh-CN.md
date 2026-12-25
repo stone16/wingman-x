@@ -67,9 +67,10 @@ Wingman-X 把你的 Obsidian 仓库变成一种社交互动的「超能力」。
 - Node.js **≥ 20** 与 npm **≥ 10**（本仓库使用 npm workspaces）。
 - 一个支持 MV3 的 **Chromium 内核浏览器**（Chrome、Brave、Edge —— 2023 年底
   及之后的版本）。
-- 一个带浏览器自动化 MCP 的 **MCP Agent 宿主**：
-  - Claude Code · OpenAI Codex CLI · Gemini CLI · 任意 MCP 宿主
-  - `chrome-devtools` MCP（首选）**或** Playwright MCP（等价）
+- 一个通过 `browser-harness` 复用现有已登录 `x.com` 标签页的 **Agent 宿主**
+  （`BU_NAME=default BH_REQUIRE_EXISTING_DAEMON=1`，配合
+  `stone16/orca-automations` 的 `bin/zdaily-lock`；绝不新起 Chrome 或新开标签页）：
+  - Claude Code · OpenAI Codex CLI · Gemini CLI · 任意 Agent 宿主
 - 一个 **已登录的 Twitter / X 账号**，登录在你将要使用的 Chrome 配置文件里。
   登录是一次性的手动步骤，不在 Agent 的职责范围内。
 
@@ -178,9 +179,9 @@ Skill 源码：[`.claude/skills/discover-twitter-candidates/SKILL.md`](./.claude
 │  Gemini…)  │                      │            │                    └──────────────┘
 └────────────┘                      │ Candidate  │                           ▲
       │                             │  pool +    │  GET /candidates   ┌──────────────┐
-      │  通过 chrome-devtools /     │ state.json │ ─────────────────▶│ Popup +      │
-      │  Playwright MCP             │            │ ◀── POST :id/      │ background SW│
-      │  驱动 Chrome                │            │      action        │ (角标、系统  │
+      │  通过 browser-harness +     │ state.json │ ─────────────────▶│ Popup +      │
+      │  bin/zdaily-lock            │            │ ◀── POST :id/      │ background SW│
+      │  复用现有 X 标签页          │            │      action        │ (角标、系统  │
       ▼                             └────────────┘                    │  通知)       │
 ┌────────────┐                                                         └──────────────┘
 │ Browser    │
@@ -210,14 +211,16 @@ Skill 源码：[`.claude/skills/discover-twitter-candidates/SKILL.md`](./.claude
 
 ## 支持的 Agent 宿主
 
-任何带浏览器自动化 MCP 的 MCP 宿主都能用。已测试过的参考实现：
+任何能通过 `packages/agent-kit/scripts/scrape-x-*.ts` 调用现有
+`browser-harness` daemon（`BU_NAME=default BH_REQUIRE_EXISTING_DAEMON=1`）
+并遵守 `bin/zdaily-lock` 的宿主都能用；不会新起 Chrome 或新开标签页：
 
-| 宿主 | 浏览器 MCP | 状态 | 说明 |
+| 宿主 | 浏览器路径 | 状态 | 说明 |
 |---|---|---|---|
-| Claude Code | `chrome-devtools` MCP | 参考实现 | 仓库内附带 [`.claude/skills/discover-twitter-candidates/SKILL.md`](./.claude/skills/discover-twitter-candidates/SKILL.md)。 |
-| OpenAI Codex CLI | `chrome-devtools` MCP | 已支持 | 按 [`docs/agent-workflow.md`](./docs/agent-workflow.md) 操作；无需任何厂商专属代码。 |
-| Gemini CLI | `chrome-devtools` MCP | 已支持 | 与 Codex 相同，宿主间工具名一致。 |
-| 其他任意 MCP 宿主 | `chrome-devtools` 或 Playwright MCP | 已支持 | 线协议就是 HTTP + `Candidate` schema。在你的脚本里直接用 `@wingman-x/agent-kit`。 |
+| Claude Code | `browser-harness`（复用现有 X 标签页） | 参考实现 | 仓库内附带 [`.claude/skills/discover-twitter-candidates/SKILL.md`](./.claude/skills/discover-twitter-candidates/SKILL.md)。 |
+| OpenAI Codex CLI | `browser-harness`（复用现有 X 标签页） | 已支持 | 按 [`docs/agent-workflow.md`](./docs/agent-workflow.md) 操作；无需任何厂商专属代码。 |
+| Gemini CLI | `browser-harness`（复用现有 X 标签页） | 已支持 | 与 Codex 相同。 |
+| 其他任意 Agent 宿主 | `browser-harness`（复用现有 X 标签页） | 已支持 | 线协议就是 HTTP + `Candidate` schema。在你的脚本里直接用 `@wingman-x/agent-kit`。 |
 
 Agent 的要求归结为：
 

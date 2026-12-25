@@ -32,7 +32,14 @@ def scan(cdp, list_tabs, release_tabs, job, log):
     def url_of(tid):
         return cdp("Target.getTargetInfo", targetId=tid)["targetInfo"].get("url", "")
 
-    tid = sid = home = here = None
+    def has_draft(sid):
+        try:
+            probe = evaluate(sid, PROBE)
+            return bool(probe and probe.get("draft"))
+        except Exception:
+            return False
+
+    tid = sid = home = here = pending = None
     try:
         usable = []
         for tab in list_tabs():
@@ -45,10 +52,13 @@ def scan(cdp, list_tabs, release_tabs, job, log):
             if probe["draft"]:
                 log("skipping an X tab that holds unsent text")
                 continue
-            usable.append((not probe["hidden"], t))
+            if not probe["hidden"]:
+                log("skipping visible X tab to avoid disrupting active browsing")
+                continue
+            usable.append(t)
         if not usable:
-            return {"error": "NO_X_TAB: no free x.com tab without unsent text. Open x.com in Chrome, then request again."}
-        tid = min(usable)[1]  # a background tab before the one being looked at
+            return {"error": "NO_X_TAB: no free background x.com tab without unsent text. Open x.com in Chrome, then request again."}
+        tid = usable[0]
         sid = sessions[tid]
         history = cdp("Page.getNavigationHistory", session_id=sid)
         home, here = history["entries"][history["currentIndex"]], url_of(tid)
@@ -62,6 +72,13 @@ def scan(cdp, list_tabs, release_tabs, job, log):
                 log("the tab was navigated by someone else; leaving it alone")
                 home = None
                 break
+            if has_draft(sid):
+                log("unsent text appeared in the tab; stopping without navigating")
+                home = None
+                break
+            # Record in-flight target before navigating so SIGTERM or mid-page
+            # exceptions still restore the tab to the original page.
+            pending = url
             # One extra history entry in total, so the person's own history survives.
             if index == 0:
                 cdp("Page.navigate", session_id=sid, url=url)
@@ -81,18 +98,34 @@ def scan(cdp, list_tabs, release_tabs, job, log):
                 time.sleep(0.7)
                 value = evaluate(sid, f"((__name) => ({job['fn']})({json.dumps(job['args'][index])}))((f) => f)")
             here = url_of(tid)
+            pending = None
             results.append(value)
             time.sleep(job["pauseMs"] / 1000)
         return {"results": results}
     finally:
+        # Ignore repeat signals once cleanup starts so restore cannot be cut short.
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                signal.signal(sig, signal.SIG_IGN)
+            except ValueError:
+                pass
         try:
-            if home and here and url_of(tid) == here and here != home["url"]:
-                cdp("Page.navigateToHistoryEntry", session_id=sid, entryId=home["id"])
-                end = time.monotonic() + 5
-                while url_of(tid) != home["url"] and time.monotonic() < end:
-                    time.sleep(0.2)
-                if url_of(tid) != home["url"]:
-                    log(f"the tab did not return to {home['url']}")
+            if home and sid is not None and tid is not None:
+                current = url_of(tid)
+                ours = (
+                    (here is not None and current == here)
+                    or (pending is not None and page_key(current) == page_key(pending))
+                )
+                if ours and current != home["url"]:
+                    if has_draft(sid):
+                        log("unsent text found before restore; leaving the tab as is")
+                    else:
+                        cdp("Page.navigateToHistoryEntry", session_id=sid, entryId=home["id"])
+                        end = time.monotonic() + 5
+                        while url_of(tid) != home["url"] and time.monotonic() < end:
+                            time.sleep(0.2)
+                        if url_of(tid) != home["url"]:
+                            log(f"the tab did not return to {home['url']}")
         except Exception as error:
             log(f"could not return the tab to its page: {error}")
         for session in sessions.values():
@@ -104,7 +137,11 @@ def scan(cdp, list_tabs, release_tabs, job, log):
 
 
 if "WINGMAN_X_TAB_JOB" in os.environ:
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    def _handle_signal(*_):
+        raise SystemExit(143)
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
     try:
         outcome = scan(cdp, list_tabs, release_tabs, json.loads(os.environ["WINGMAN_X_TAB_JOB"]),  # noqa: F821
                        lambda message: print(f"[x-tab] {message}", file=sys.stderr))

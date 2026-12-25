@@ -12,7 +12,6 @@
 
 import { config } from "dotenv";
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,11 +21,4 @@ const repoRoot = dirname(here);
 for (const file of [".env.local", ".env"]) {
   const path = join(repoRoot, file);
   if (existsSync(path)) config({ path });
-}
-
-const chromeProfileDir = process.env.CHROME_PROFILE_DIR;
-if (chromeProfileDir) {
-  process.env.CHROME_PROFILE_DIR = chromeProfileDir
-    .replace(/^\$HOME(?=\/|$)/, homedir())
-    .replace(/^~(?=\/|$)/, homedir());
 }

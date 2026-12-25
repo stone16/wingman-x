@@ -45,6 +45,7 @@ export const RECONNECT_BACKOFF_MS: readonly number[] = [
 ] as const;
 
 const DRAFT_TIMEOUT_KILL_GRACE_MS = 1_000;
+const SCRAPE_TIMEOUT_KILL_GRACE_MS = 10_000;
 
 const ReplyFieldsSchema = CandidateInputSchema.pick({
   suggested_reply: true,
@@ -550,7 +551,11 @@ async function runScraper(ctx: RunContext): Promise<ScrapedTweet[] | null> {
   child.stderr?.on("data", (b: Buffer) => {
     stderr += String(b);
   });
-  const timed = await raceWithTimeout(child, config.scrapeTimeoutMs);
+  const timed = await raceWithTimeout(
+    child,
+    config.scrapeTimeoutMs,
+    SCRAPE_TIMEOUT_KILL_GRACE_MS,
+  );
   untrack?.();
   if (timed.kind === "timeout") {
     log(
@@ -903,6 +908,7 @@ type RaceResult =
 function raceWithTimeout(
   child: ChildProcess,
   timeoutMs: number,
+  killGraceMs = DRAFT_TIMEOUT_KILL_GRACE_MS,
 ): Promise<RaceResult> {
   return new Promise<RaceResult>((resolve) => {
     let resolved = false;
@@ -951,7 +957,7 @@ function raceWithTimeout(
           // already dead
         }
         finish({ kind: "timeout", exitCode: null });
-      }, DRAFT_TIMEOUT_KILL_GRACE_MS);
+      }, killGraceMs);
       killTimer.unref?.();
     }, timeoutMs);
   });

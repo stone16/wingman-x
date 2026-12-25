@@ -3,11 +3,16 @@
  *
  * Never launches Chrome, opens a window or tab, or starts the harness daemon:
  * when one of those is missing this throws, and a person fixes it. The Chrome
- * lock is held for the whole scan. `browser-guard` is not used because it only
- * accepts tabs it opened itself and closes a tab when a check fails;
- * scripts/x_tab.py does the ownership and URL checks instead.
+ * lock is held for the whole scan.
+ *
+ * `browser-guard` bypass (documented exception — pending rule-owner approval
+ * or an "adopt existing tab" mode in browser-guard): `browser-guard check`
+ * only accepts tabs it opened itself and closes a tab when a check fails. To
+ * reuse a person's existing X tab safely without ever closing it, scripts/x_tab.py
+ * performs ownership, URL-allowlist, background-tab, and unsent-draft checks
+ * before every navigation and before returning the tab to its original page.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +21,9 @@ import { fileURLToPath } from "node:url";
 const LOCK_JOB = "wingman-x";
 const LOCK_WAIT_MINUTES = "3";
 const RESULT_PREFIX = "WINGMAN-X-TAB ";
+const HARNESS_TIMEOUT_MARGIN_MS = 60_000;
+const MAX_HARNESS_RUNTIME_MS = 29 * 60_000; // stay under zdaily-lock 30m lease
+const DEFAULT_KILL_GRACE_MS = 10_000;
 
 export interface XTabScan<A, T> {
   pages: { url: string; args: A }[];
@@ -29,63 +37,227 @@ export interface XTabScan<A, T> {
   budgetMs?: number;
 }
 
+export interface XTabOptions {
+  /** Override lock binary path (mainly for tests). */
+  lockBin?: string;
+  /** Override browser-harness binary path (mainly for tests). */
+  harnessBin?: string;
+  /** Override lock job name (mainly for tests). */
+  lockJob?: string;
+  /** Override lock wait minutes (mainly for tests). */
+  lockWaitMinutes?: string;
+  /** Grace period between SIGTERM and SIGKILL on harness timeout. */
+  killGraceMs?: number;
+  /** Override session identity (mainly for tests). */
+  sessionId?: string;
+  /** Additional env vars for lock/harness children (mainly for tests). */
+  env?: NodeJS.ProcessEnv;
+}
+
 /** One entry per visited page; null where the page never became ready. */
 export async function scanInExistingXTab<A, T>(
   scan: XTabScan<A, T>,
+  options: XTabOptions = {},
 ): Promise<(T | null)[]> {
   const session =
-    process.env.ORCA_AGENT_SESSION_ID?.replace(/^orca_session_id:/, "") ||
-    process.env.ORCA_TERMINAL_HANDLE;
+    options.sessionId ??
+    (process.env.ORCA_AGENT_SESSION_ID?.replace(/^orca_session_id:/, "") ||
+      process.env.ORCA_TERMINAL_HANDLE);
   if (!session) {
     throw new Error(
       "NO_ORCA_SESSION: run this from an Orca terminal; the Chrome lock needs its identity.",
     );
   }
-  const lockBin = join(
-    process.env.ORCA_AUTOMATIONS_DIR ??
-      join(homedir(), "dev/stone16/orca-automations"),
-    "bin/zdaily-lock",
-  );
-  const lock = (...args: string[]) =>
-    spawnSync(lockBin, args, { encoding: "utf-8" });
-
-  const acquired = lock("acquire", LOCK_JOB, LOCK_WAIT_MINUTES);
-  if (acquired.status !== 0) {
-    throw new Error(
-      `CHROME_LOCK: ${acquired.error?.message ?? (acquired.stderr || acquired.stdout).trim()}`,
+  const lockBin =
+    options.lockBin ??
+    join(
+      process.env.ORCA_AUTOMATIONS_DIR ??
+        join(homedir(), "dev/stone16/orca-automations"),
+      "bin/zdaily-lock",
     );
-  }
+  const lockJob = options.lockJob ?? LOCK_JOB;
+  const lockWaitMinutes = options.lockWaitMinutes ?? LOCK_WAIT_MINUTES;
+  const harnessBin = options.harnessBin ?? "browser-harness";
+  const killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...options.env,
+  };
+  const budgetMs = scan.budgetMs ?? 300_000;
+
+  let stopped = false;
+  let activeChild: ChildProcess | null = null;
+  let releaseAttempted = false;
+
+  const stop = (): void => {
+    if (stopped) {
+      // tsx delivers SIGTERM twice; ignore repeats so finally still runs.
+      return;
+    }
+    stopped = true;
+    try {
+      activeChild?.kill("SIGTERM");
+    } catch {
+      // already dead
+    }
+  };
+
+  // Install with `on` (not `once`) before acquiring the lock so repeated
+  // signals under tsx cannot hit Node's default termination before cleanup.
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+
+  let acquireStarted = false;
   try {
-    return await runHarness<T>(`${LOCK_JOB}@${session}`, {
-      urls: scan.pages.map((p) => p.url),
-      args: scan.pages.map((p) => p.args),
-      ready: scan.ready,
-      fn: scan.extract.toString(),
-      pageMs: scan.pageMs,
-      pauseMs: scan.pauseMs ?? 0,
-      budgetMs: scan.budgetMs ?? 300_000,
-    });
+    acquireStarted = true;
+    const acquireResult = await runAcquire(
+      lockBin,
+      lockJob,
+      lockWaitMinutes,
+      childEnv,
+      (child) => {
+        activeChild = child;
+        if (stopped) {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // already dead
+          }
+        }
+      },
+    );
+    activeChild = null;
+    if (stopped) {
+      throw new Error("SCAN_ABORTED: interrupted while acquiring Chrome lock");
+    }
+    if (acquireResult.code !== 0) {
+      throw new Error(`CHROME_LOCK: ${acquireResult.detail}`);
+    }
+
+    return await runHarness<T>(
+      harnessBin,
+      `${lockJob}@${session}`,
+      {
+        urls: scan.pages.map((p) => p.url),
+        args: scan.pages.map((p) => p.args),
+        ready: scan.ready,
+        fn: scan.extract.toString(),
+        pageMs: scan.pageMs,
+        pauseMs: scan.pauseMs ?? 0,
+        budgetMs,
+      },
+      childEnv,
+      Math.min(budgetMs + HARNESS_TIMEOUT_MARGIN_MS, MAX_HARNESS_RUNTIME_MS),
+      killGraceMs,
+      (child) => {
+        activeChild = child;
+        if (stopped) {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // already dead
+          }
+        }
+      },
+    );
   } finally {
-    lock("release", LOCK_JOB);
+    activeChild = null;
+    if (acquireStarted && !releaseAttempted) {
+      releaseAttempted = true;
+      const rel = spawnSync(lockBin, ["release", lockJob], {
+        encoding: "utf-8",
+        env: childEnv,
+      });
+      if (rel.status !== 0) {
+        const msg =
+          rel.error?.message ?? (rel.stderr || rel.stdout || "").trim();
+        process.stderr.write(
+          `[x-tab] zdaily-lock release exited ${rel.status ?? "null"}${msg ? `: ${msg}` : ""}\n`,
+        );
+      }
+    }
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
   }
 }
 
-function runHarness<T>(owner: string, job: object): Promise<(T | null)[]> {
+function runAcquire(
+  lockBin: string,
+  lockJob: string,
+  lockWaitMinutes: string,
+  env: NodeJS.ProcessEnv,
+  onSpawn: (child: ChildProcess) => void,
+): Promise<{ code: number | null; detail: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(lockBin, ["acquire", lockJob, lockWaitMinutes], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    onSpawn(child);
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (b: Buffer) => (stdout += String(b)));
+    child.stderr?.on("data", (b: Buffer) => (stderr += String(b)));
+    child.on("error", (err) => {
+      resolve({ code: -1, detail: err.message });
+    });
+    child.on("close", (code) => {
+      resolve({
+        code,
+        detail: (stderr || stdout).trim(),
+      });
+    });
+  });
+}
+
+function runHarness<T>(
+  harnessBin: string,
+  owner: string,
+  job: object,
+  baseEnv: NodeJS.ProcessEnv,
+  timeoutMs: number,
+  killGraceMs: number,
+  onSpawn: (child: ChildProcess) => void,
+): Promise<(T | null)[]> {
   return new Promise((resolve, reject) => {
-    const child = spawn("browser-harness", [], {
+    const child = spawn(harnessBin, [], {
       env: {
-        ...process.env,
+        ...baseEnv,
         BU_NAME: "default",
         BH_REQUIRE_EXISTING_DAEMON: "1",
         BH_OWNER: owner,
+        BH_TELEMETRY: "0",
+        BH_UPDATE_CHECK: "0",
         WINGMAN_X_TAB_JOB: JSON.stringify(job),
       },
       stdio: ["pipe", "pipe", "pipe"],
     });
-    // On a stop request let the script put the tab back before we exit.
-    const stop = (): void => void child.kill("SIGTERM");
-    process.once("SIGTERM", stop);
-    process.once("SIGINT", stop);
+    onSpawn(child);
+
+    let timedOut = false;
+    let killTimer: NodeJS.Timeout | null = null;
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // already dead
+      }
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // already dead
+        }
+      }, killGraceMs);
+      killTimer.unref?.();
+    }, timeoutMs);
+    timeoutTimer.unref?.();
+
+    const clearTimers = (): void => {
+      clearTimeout(timeoutTimer);
+      if (killTimer !== null) clearTimeout(killTimer);
+    };
 
     let stdout = "";
     let stderr = "";
@@ -95,12 +267,20 @@ function runHarness<T>(owner: string, job: object): Promise<(T | null)[]> {
       process.stderr.write(b);
     });
     child.stdin.on("error", () => {}); // reported by "close"
-    child.on("error", (err) =>
-      reject(new Error(`BROWSER_HARNESS: ${err.message}`)),
-    );
+    child.on("error", (err) => {
+      clearTimers();
+      reject(new Error(`BROWSER_HARNESS: ${err.message}`));
+    });
     child.on("close", (code) => {
-      process.off("SIGTERM", stop);
-      process.off("SIGINT", stop);
+      clearTimers();
+      if (timedOut) {
+        reject(
+          new Error(
+            `BROWSER_HARNESS_TIMEOUT: exceeded ${timeoutMs}ms (exit ${code}). ${stderr.trim().slice(-300)}`,
+          ),
+        );
+        return;
+      }
       const line = stdout.split("\n").find((l) => l.startsWith(RESULT_PREFIX));
       if (line === undefined) {
         reject(

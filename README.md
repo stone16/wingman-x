@@ -141,9 +141,8 @@ At any point you can dismiss a candidate (🗑️) or ask the agent to regenerat
 
 - Node.js **≥ 20** and npm **≥ 10** (this repo uses npm workspaces).
 - A **Chromium-based browser** with MV3 support (Chrome, Brave, Edge — late-2023 or newer).
-- An **MCP-capable agent host** with a browser-automation MCP:
-  - Claude Code · OpenAI Codex CLI · Gemini CLI · any MCP host
-  - `chrome-devtools` MCP (primary) **or** Playwright MCP (equivalent)
+- An **MCP-capable agent host** using `browser-harness` (existing daemon + logged-in `x.com` tab under `stone16/orca-automations`'s `bin/zdaily-lock` — never launches a new Chrome instance or opens new tabs).
+  - Claude Code · OpenAI Codex CLI · Gemini CLI · any agent host
 - A **Twitter / X account logged in** in the Chrome profile you'll use. Logging in is a one-time manual step outside the agent's scope.
 
 ### 1. Clone and install
@@ -252,9 +251,9 @@ and extension never phone home.
 │  Gemini…)  │                      │            │                    └──────────────┘
 └────────────┘                      │ Candidate  │                           ▲
       │                             │  pool +    │  GET /candidates   ┌──────────────┐
-      │  drives Chrome via          │ state.json │ ─────────────────▶│ Popup +      │
-      │  chrome-devtools /          │            │ ◀── POST :id/      │ background SW│
-      │  Playwright MCP             │            │      action        │ (badge, OS   │
+      │  reads existing X tab via   │ state.json │ ─────────────────▶│ Popup +      │
+      │  browser-harness +          │            │ ◀── POST :id/      │ background SW│
+      │  bin/zdaily-lock            │            │      action        │ (badge, OS   │
       ▼                             └────────────┘                    │  notifs)     │
 ┌────────────┐                                                         └──────────────┘
 │ Browser    │
@@ -282,15 +281,17 @@ and extension never phone home.
 
 ## Supported agent hosts
 
-Any MCP host with a browser-automation MCP will work. The reference
-implementations tested against are:
+Any agent host that can invoke `packages/agent-kit/scripts/scrape-x-*.ts`
+against the existing `browser-harness` daemon (`BU_NAME=default`,
+`BH_REQUIRE_EXISTING_DAEMON=1`) under `bin/zdaily-lock` will work. No host
+launches Chrome or opens new tabs.
 
-| Host | Browser MCP | Status | Notes |
+| Host | Browser path | Status | Notes |
 |---|---|---|---|
-| Claude Code | `chrome-devtools` MCP | Reference | Ships with [`.claude/skills/discover-twitter-candidates/SKILL.md`](./.claude/skills/discover-twitter-candidates/SKILL.md) in this repo. |
-| OpenAI Codex CLI | `chrome-devtools` MCP | Supported | Follow [`docs/agent-workflow.md`](./docs/agent-workflow.md); no vendor-specific code required. |
-| Gemini CLI | `chrome-devtools` MCP | Supported | Same as Codex. Tool names identical between hosts. |
-| Any other MCP host | `chrome-devtools` or Playwright MCP | Supported | The wire contract is HTTP + the `Candidate` schema. Use `@wingman-x/agent-kit` directly from your script. |
+| Claude Code | `browser-harness` (existing X tab) | Reference | Ships with [`.claude/skills/discover-twitter-candidates/SKILL.md`](./.claude/skills/discover-twitter-candidates/SKILL.md) in this repo. |
+| OpenAI Codex CLI | `browser-harness` (existing X tab) | Supported | Follow [`docs/agent-workflow.md`](./docs/agent-workflow.md); no vendor-specific code required. |
+| Gemini CLI | `browser-harness` (existing X tab) | Supported | Same as Codex. |
+| Any other agent host | `browser-harness` (existing X tab) | Supported | The wire contract is HTTP + the `Candidate` schema. Use `@wingman-x/agent-kit` directly from your script. |
 
 The agent's requirements boil down to:
 

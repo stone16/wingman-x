@@ -224,19 +224,29 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
 
   // Batches keep each hold of the shared Chrome lock well under its 30-minute lease.
   const results: HandleScore[] = [];
+  let incomplete = false;
   for (const batch of chunkArray(handles, 30)) {
-    const profiles = await scanInExistingXTab({
-      pages: batch.map((handle) => ({
-        url: `https://x.com/${handle}`,
-        args: { handle },
-      })),
-      ready:
-        "document.querySelector('[data-testid=\"UserDescription\"], article') !== null",
-      extract: extractProfile,
-      pageMs: PER_HANDLE_MS,
-      pauseMs: INTER_HANDLE_DELAY_MS,
-      budgetMs: 15 * 60_000,
-    });
+    let profiles: (ProfileData | null)[];
+    try {
+      profiles = await scanInExistingXTab({
+        pages: batch.map((handle) => ({
+          url: `https://x.com/${handle}`,
+          args: { handle },
+        })),
+        ready:
+          "document.querySelector('[data-testid=\"UserDescription\"], article') !== null",
+        extract: extractProfile,
+        pageMs: PER_HANDLE_MS,
+        pauseMs: INTER_HANDLE_DELAY_MS,
+        budgetMs: 15 * 60_000,
+      });
+    } catch (err) {
+      log(
+        `batch failed (${(err as Error).message}); keeping ${results.length} earlier results`,
+      );
+      incomplete = true;
+      break;
+    }
     profiles.forEach((profile, i) => {
       const handle = batch[i];
       if (profile !== null && handle !== undefined) {
@@ -245,7 +255,8 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
     });
     log(`${results.length}/${handles.length} evaluated`);
     if (profiles.length < batch.length) {
-      log("scan stopped early — writing what was evaluated");
+      log("scan stopped early — writing partial results without overwriting pool");
+      incomplete = true;
       break;
     }
   }
@@ -256,6 +267,7 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
   const output = {
     evaluated_at: new Date().toISOString(),
     total_evaluated: results.length,
+    incomplete,
     criteria: {
       ai_relevance: "Bio + tweet content AI keyword density (0-40)",
       engagement: "Average views per tweet (0-35)",
@@ -265,9 +277,10 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
   };
 
   const json = JSON.stringify(output, null, 2);
+  const targetFile = incomplete ? `${OUTPUT_FILE}.partial` : OUTPUT_FILE;
   process.stdout.write(json + "\n");
-  writeFileSync(OUTPUT_FILE, json + "\n", "utf-8");
-  log(`results written to ${OUTPUT_FILE}`);
+  writeFileSync(targetFile, json + "\n", "utf-8");
+  log(`results written to ${targetFile}`);
   log(`top 20:`);
   for (const r of results.slice(0, 20)) {
     log(

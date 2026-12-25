@@ -101,10 +101,11 @@ The agent side is intentionally pluggable. Install **one** of:
 - **[Gemini CLI](https://github.com/google-gemini/gemini-cli)**
 - … or anything else that speaks MCP.
 
-Each host needs a **browser-automation MCP** registered:
-`chrome-devtools` MCP is the primary; Playwright MCP is an equivalent
-fallback. Follow your host's docs to add the MCP — Wingman-X does not
-care which one, only that *some* MCP can drive a Chrome window.
+Scrapers reuse an already-open, logged-in `x.com` background tab via the
+existing `browser-harness` daemon (`BU_NAME=default`,
+`BH_REQUIRE_EXISTING_DAEMON=1`) under `stone16/orca-automations`'s
+`bin/zdaily-lock`. They never launch a new Chrome instance, open a new tab or
+window, or start the daemon.
 
 ### Twitter / X account
 
