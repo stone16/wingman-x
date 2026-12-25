@@ -103,8 +103,12 @@ export interface WatcherConfig {
   scrapeCommand: string;
   /** Scraper args — typically `["packages/agent-kit/scripts/scrape-x-handles.ts"]`. */
   scrapeArgs: string[];
-  /** Resolved claude binary path (for the dry-run banner + spawn). */
+  /** Resolved drafting binary path (for the dry-run banner + spawn). */
   claudeBin: string;
+  /** Drafting CLI protocol: "claude" (default) or "agy" (Antigravity / Gemini Neon). */
+  draftProvider?: "claude" | "agy" | undefined;
+  /** Optional model passed to the drafting CLI (e.g. "gemini-4-neon" for agy). */
+  draftModel?: string | undefined;
   /** Periodic-summary cadence — emit every N drafts. Spec calls for 5. */
   summaryEveryN: number;
   /** Bytes of tone.md loaded — used in the dry-run banner. */
@@ -608,12 +612,62 @@ async function runScraper(ctx: RunContext): Promise<ScrapedTweet[] | null> {
   }
 }
 
+const AGY_DENY_SETTINGS = JSON.stringify({
+  permissions: {
+    allow: [],
+    deny: [
+      "command(*)",
+      "read_file(*)",
+      "write_file(*)",
+      "edit_file(*)",
+      "web_search(*)",
+      "search_web(*)",
+      "read_url(*)",
+      "execute_url(*)",
+      "fetch(*)",
+      "mcp(*)",
+    ],
+  },
+});
+
+function extractAgyEnvelopeMeta(parsed: unknown): {
+  status?: string;
+  error?: unknown;
+  denied_actions?: unknown;
+} | null {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  const record = parsed as Record<string, unknown>;
+  const hasAgyFields =
+    typeof record.status === "string" ||
+    record.denied_actions !== undefined ||
+    (record.error !== undefined && record.response !== undefined);
+  if (!hasAgyFields) return null;
+  const meta: {
+    status?: string;
+    error?: unknown;
+    denied_actions?: unknown;
+  } = {};
+  if (typeof record.status === "string") meta.status = record.status;
+  if (record.error !== undefined) meta.error = record.error;
+  if (record.denied_actions !== undefined) {
+    meta.denied_actions = record.denied_actions;
+  }
+  return meta;
+}
+
 function extractClaudeResultText(parsed: unknown): string | null {
   if (!Array.isArray(parsed)) {
     if (typeof parsed !== "object" || parsed === null) return null;
     const record = parsed as Record<string, unknown>;
-    if (record.type !== "result") return null;
-    return typeof record.result === "string" ? record.result : "";
+    if (record.type === "result") {
+      return typeof record.result === "string" ? record.result : "";
+    }
+    if (record.status === "SUCCESS" && typeof record.response === "string") {
+      return record.response;
+    }
+    return null;
   }
 
   for (let i = parsed.length - 1; i >= 0; i -= 1) {
@@ -670,13 +724,31 @@ export async function draftReply(
   const { config, log, counters } = ctx;
   const startedAt = Date.now();
 
-  const args = [
-    "--print",
-    "--output-format",
-    "json",
-    "--append-system-prompt",
-    systemPrompt,
-  ];
+  const safeTweetText = tweet.tweet_text.replace(
+    /<(\/\s*tweet\b[^>]*>)/gi,
+    "<\\$1",
+  );
+  const stdinPayload = `${TWEET_DELIMITER_OPEN(tweet.tweet_id)}${safeTweetText}${TWEET_DELIMITER_CLOSE}`;
+  const isAgy = config.draftProvider === "agy";
+  const args = isAgy
+    ? [
+        ...(config.draftModel ? ["--model", config.draftModel] : []),
+        "--settings",
+        AGY_DENY_SETTINGS,
+        "--output-format",
+        "json",
+        "--disable-slash-commands",
+        "--print",
+        `${systemPrompt}\n\n${stdinPayload}`,
+      ]
+    : [
+        ...(config.draftModel ? ["--model", config.draftModel] : []),
+        "--print",
+        "--output-format",
+        "json",
+        "--append-system-prompt",
+        systemPrompt,
+      ];
 
   const child = spawn(config.claudeBin, args, {
     stdio: ["pipe", "pipe", "pipe"],
@@ -692,11 +764,13 @@ export async function draftReply(
     stderr += String(b);
   });
 
-  // Write the wrapped tweet to stdin and end the stream so the child
-  // sees EOF and produces output.
-  const stdinPayload = `${TWEET_DELIMITER_OPEN(tweet.tweet_id)}${tweet.tweet_text}${TWEET_DELIMITER_CLOSE}`;
+  // For claude, write the wrapped tweet to stdin and end the stream so the
+  // child sees EOF and produces output. For agy, the prompt is passed via
+  // --print so close stdin immediately.
   try {
-    child.stdin?.write(stdinPayload);
+    if (!isAgy) {
+      child.stdin?.write(stdinPayload);
+    }
     child.stdin?.end();
   } catch {
     // Continue — the child will exit with no output and we'll log empty.
@@ -777,6 +851,26 @@ export async function draftReply(
     return null;
   }
 
+  const agyMeta = extractAgyEnvelopeMeta(parsed);
+  if (agyMeta?.status !== undefined && agyMeta.status !== "SUCCESS") {
+    if (counters) counters.drafted_failed_exit += 1;
+    log(
+      JSON.stringify({
+        event: "draft_failed",
+        reason: "provider_error",
+        tweet_id: tweet.tweet_id,
+        status: agyMeta.status,
+        ...(agyMeta.error !== undefined ? { error: agyMeta.error } : {}),
+        ...(agyMeta.denied_actions !== undefined
+          ? { denied_actions: agyMeta.denied_actions }
+          : {}),
+        stderr_tail: stderr.slice(-500),
+        elapsed_ms: Date.now() - startedAt,
+      }),
+    );
+    return null;
+  }
+
   const resultText = extractClaudeResultText(parsed);
   if (Array.isArray(parsed) && resultText === null) {
     if (counters) counters.drafted_failed_invalid_json += 1;
@@ -803,6 +897,14 @@ export async function draftReply(
           reason: "result_not_json",
           tweet_id: tweet.tweet_id,
           result_tail: cleaned.slice(-200),
+          ...(agyMeta?.status !== undefined ? { status: agyMeta.status } : {}),
+          ...(agyMeta?.error !== undefined ? { error: agyMeta.error } : {}),
+          ...(agyMeta?.denied_actions !== undefined
+            ? { denied_actions: agyMeta.denied_actions }
+            : {}),
+          ...(stderr.trim().length > 0
+            ? { stderr_tail: stderr.slice(-500) }
+            : {}),
           elapsed_ms: Date.now() - startedAt,
         }),
       );
