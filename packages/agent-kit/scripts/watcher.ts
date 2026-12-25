@@ -256,6 +256,10 @@ async function main(): Promise<void> {
     draftTimeoutMs,
     scrapeTimeoutMs,
     fetchTimeoutMs,
+    dailyLimit:
+      process.env.WINGMAN_X_DAILY_LIMIT === undefined
+        ? undefined
+        : parsePositiveNumberEnv("WINGMAN_X_DAILY_LIMIT", 0),
     // Use the local tsx binary to drive the scraper. Resolve relative to
     // the repo's node_modules so the watcher works regardless of CWD.
     scrapeCommand:

@@ -19,9 +19,11 @@ import { join } from "node:path";
 import { z } from "zod";
 import {
   CandidateInputSchema,
+  type Candidate,
   type CandidateInput,
   type CandidateSource,
 } from "./candidate.js";
+import { createDaemonClient } from "./client.js";
 import { resolveWingmanXStateDir } from "./kb-paths.js";
 import type { KBLoader } from "./kb-loader.js";
 import type { SignalKind } from "./signal.js";
@@ -94,6 +96,8 @@ export interface WatcherConfig {
   draftTimeoutMs: number;
   scrapeTimeoutMs: number;
   fetchTimeoutMs: number;
+  /** Max new candidates per local day; unset = no cap. The daemon enforces it too. */
+  dailyLimit?: number | undefined;
   /** Scraper child command — typically the path to `tsx`. */
   scrapeCommand: string;
   /** Scraper args — typically `["packages/agent-kit/scripts/scrape-x-handles.ts"]`. */
@@ -441,7 +445,11 @@ export async function runDiscovery(
     return;
   }
 
-  for (const tweet of [...handleTweets, ...viralPoolTweets]) {
+  const selected = await selectWithinDailyLimit(
+    [...handleTweets, ...viralPoolTweets],
+    ctx,
+  );
+  for (const tweet of selected) {
     ctx.counters.drafts_attempted += 1;
     const candidate = await draftReply(tweet, systemPrompt, ctx);
     if (candidate !== null) {
@@ -458,6 +466,68 @@ export async function runDiscovery(
     }
   }
   await ackSignalSafe(signal.id, ctx);
+}
+
+/**
+ * Pick the tweets worth drafting under `dailyLimit`: handle tweets before
+ * viral-pool ones, newest first, one per author per day, never one already in
+ * the daemon. Selects nothing if the daemon cannot say what was pushed today.
+ */
+async function selectWithinDailyLimit(
+  tweets: ScrapedTweet[],
+  ctx: RunContext,
+): Promise<ScrapedTweet[]> {
+  const { dailyLimit, daemonPort, fetchTimeoutMs } = ctx.config;
+  if (dailyLimit === undefined) return tweets;
+
+  let existing: Candidate[];
+  try {
+    existing = await createDaemonClient(daemonPort, {
+      timeoutMs: fetchTimeoutMs,
+    }).getCandidates();
+  } catch (err) {
+    ctx.log(
+      JSON.stringify({
+        event: "daily_limit_check_failed",
+        message: (err as Error).message ?? String(err),
+      }),
+    );
+    return [];
+  }
+
+  const today = new Date().toDateString();
+  const pushedToday = existing.filter(
+    (c) => new Date(c.created_at).toDateString() === today,
+  );
+  const seenIds = new Set(existing.map((c) => c.tweet_id));
+  const usedAuthors = new Set(
+    pushedToday.map((c) => c.author_handle.toLowerCase()),
+  );
+  const remaining = Math.max(0, dailyLimit - pushedToday.length);
+
+  const selected = [...tweets]
+    .sort(
+      (a, b) =>
+        Number(a.source === "viral_pool") - Number(b.source === "viral_pool") ||
+        b.tweet_id.localeCompare(a.tweet_id, undefined, { numeric: true }),
+    )
+    .filter((tweet) => {
+      const author = tweet.author_handle.toLowerCase();
+      if (seenIds.has(tweet.tweet_id) || usedAuthors.has(author)) return false;
+      usedAuthors.add(author);
+      return true;
+    })
+    .slice(0, remaining);
+  ctx.log(
+    JSON.stringify({
+      event: "daily_limit_applied",
+      daily_limit: dailyLimit,
+      pushed_today: pushedToday.length,
+      scraped: tweets.length,
+      selected: selected.length,
+    }),
+  );
+  return selected;
 }
 
 /**

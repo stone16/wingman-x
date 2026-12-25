@@ -313,3 +313,58 @@ describe("GET /config", () => {
     expect(body.kb_dir.length).toBeGreaterThan(0);
   });
 });
+
+describe("WINGMAN_X_DAILY_LIMIT", () => {
+  let ctx: ReturnType<typeof setupTempStateDir>;
+  const apps: Array<Awaited<ReturnType<typeof buildServer>>> = [];
+
+  beforeEach(() => {
+    ctx = setupTempStateDir();
+  });
+
+  afterEach(async () => {
+    delete process.env.WINGMAN_X_DAILY_LIMIT;
+    await Promise.all(apps.splice(0).map((a) => a.close()));
+    ctx.cleanup();
+  });
+
+  async function post(now: Date, ids: string[], extra = {}) {
+    // A fresh server per call: the count must survive a daemon restart.
+    const app = await buildServer({ now: () => now });
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST",
+      url: "/candidates",
+      payload: {
+        candidates: ids.map((id) => sampleCandidate({ id, tweet_id: id, ...extra })),
+      },
+    });
+    const list = await app.inject({ method: "GET", url: "/candidates" });
+    return {
+      stored: res.json().stored as number,
+      ids: (list.json().candidates as Array<{ tweet_id: string }>).map((c) => c.tweet_id),
+    };
+  }
+
+  it("accepts new candidates up to the limit, allows redrafts, and resets the next local day", async () => {
+    process.env.WINGMAN_X_DAILY_LIMIT = "2";
+    const day1 = new Date(2026, 11, 25, 9);
+
+    expect(await post(day1, ["1", "2", "3"])).toEqual({ stored: 2, ids: ["1", "2"] });
+    expect(await post(day1, ["2", "4"])).toEqual({ stored: 1, ids: ["1", "2"] });
+    expect((await post(new Date(2026, 11, 26, 9), ["4"])).ids).toEqual(["1", "2", "4"]);
+  });
+
+  it("counts by the server clock, not a caller-supplied created_at", async () => {
+    process.env.WINGMAN_X_DAILY_LIMIT = "1";
+    const day = new Date(2026, 11, 25, 9);
+    const backdated = { created_at: "2020-01-01T00:00:00.000Z" };
+    await post(day, ["1"], backdated);
+    expect((await post(day, ["2"], backdated)).ids).toEqual(["1"]);
+  });
+
+  it("refuses to start on a malformed limit", async () => {
+    process.env.WINGMAN_X_DAILY_LIMIT = "eight";
+    await expect(buildServer()).rejects.toThrow("WINGMAN_X_DAILY_LIMIT");
+  });
+});
