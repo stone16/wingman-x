@@ -621,6 +621,9 @@ const AGY_DENY_SETTINGS = JSON.stringify({
       "write_file(*)",
       "edit_file(*)",
       "web_search(*)",
+      "search_web(*)",
+      "read_url(*)",
+      "execute_url(*)",
       "fetch(*)",
       "mcp(*)",
     ],
@@ -721,7 +724,10 @@ export async function draftReply(
   const { config, log, counters } = ctx;
   const startedAt = Date.now();
 
-  const safeTweetText = tweet.tweet_text.replace(/<\/TWEET>/gi, "<\\/TWEET>");
+  const safeTweetText = tweet.tweet_text.replace(
+    /<(\/\s*tweet\b[^>]*>)/gi,
+    "<\\$1",
+  );
   const stdinPayload = `${TWEET_DELIMITER_OPEN(tweet.tweet_id)}${safeTweetText}${TWEET_DELIMITER_CLOSE}`;
   const isAgy = config.draftProvider === "agy";
   const args = isAgy
