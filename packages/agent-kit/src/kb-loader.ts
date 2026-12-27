@@ -313,7 +313,9 @@ class KBLoaderImpl implements KBLoader {
 
   async getLibraryEntry(id: string): Promise<LibraryContent> {
     const snapshot = await this.snapshotForRead();
-    const entry = snapshot.libraryContents[id];
+    const entry = Object.hasOwn(snapshot.libraryContents, id)
+      ? snapshot.libraryContents[id]
+      : undefined;
     if (entry === undefined) {
       throw new KBAdapterError("NOT_FOUND", this.adapterName, `Cached library entry not found: ${id}`);
     }
@@ -379,7 +381,11 @@ class KBLoaderImpl implements KBLoader {
     } catch (error) {
       const kbError = toKBAdapterError(error, this.adapterName);
       this.lastError = kbError;
-      await this.cache?.writeHealthFailure(kbError);
+      try {
+        await this.cache?.writeHealthFailure(kbError);
+      } catch (healthError) {
+        this.logRefreshFailure(toKBAdapterError(healthError, this.adapterName), "kb_health_write_failed");
+      }
       if (background) {
         this.logRefreshFailure(kbError);
         return;
@@ -421,19 +427,23 @@ class KBLoaderImpl implements KBLoader {
     void this.backgroundRefresh;
   }
 
-  private logRefreshFailure(error: KBAdapterError): void {
+  private logRefreshFailure(error: KBAdapterError, name = "kb_cache_refresh_failed"): void {
     const event: {
       event: string;
       code: KBAdapterErrorCode;
       adapter: string;
       message: string;
     } = {
-      event: "kb_cache_refresh_failed",
+      event: name,
       code: error.code,
       adapter: error.adapter,
       message: error.message,
     };
-    this.options.log?.(event);
+    try {
+      this.options.log?.(event);
+    } catch {
+      // A diagnostic sink must not replace the original refresh error.
+    }
   }
 }
 

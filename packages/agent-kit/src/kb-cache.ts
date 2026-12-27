@@ -395,7 +395,14 @@ export function createKBCache(options: KBCacheOptions): KBCache {
       errors: [formatHealthError(error)],
     };
 
-    await writeJsonSynced(join(generationDir, "health.json"), health);
+    const tmpPath = join(generationDir, `health.json.${randomBytes(12).toString("hex")}.tmp`);
+    try {
+      await writeJsonSynced(tmpPath, health);
+      await rename(tmpPath, join(generationDir, "health.json"));
+    } catch (writeError) {
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+      throw writeError;
+    }
     await fsyncDirectory(generationDir);
   }
 
