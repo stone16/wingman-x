@@ -105,6 +105,17 @@ describe("KB generation cache", () => {
     });
   });
 
+  it("requires CURRENT to name one generation for reads and health updates", async () => {
+    const cache = createKBCache({ adapterName: "adapter-fs", stateDir: tempStateDir() });
+    await cache.refresh(async () => payload("valid"));
+    const current = JSON.parse(readFileSync(cache.paths.currentPath, "utf8"));
+    current.generation = "../generations/" + current.generation;
+    writeFileSync(cache.paths.currentPath, JSON.stringify(current));
+    await expect(cache.read()).rejects.toMatchObject({ name: "ZodError" });
+    await expect(cache.writeHealthFailure(new KBAdapterError("UNKNOWN", "adapter-fs", "offline")))
+      .rejects.toMatchObject({ name: "ZodError" });
+  });
+
   it("keeps the old generation visible if refresh aborts before CURRENT rename", async () => {
     const stateDir = tempStateDir();
     let suffix = "old";

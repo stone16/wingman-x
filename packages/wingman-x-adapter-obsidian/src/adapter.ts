@@ -1,5 +1,5 @@
 import { readdir, readFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   KBAdapterError,
   parseHandles,
@@ -30,12 +30,21 @@ interface LoadedLibraryRecord {
   sourcePath: string;
 }
 
+function resolveContainedPath(baseDir: string, target: string, fieldName: string): string {
+  const resolved = resolve(baseDir, target);
+  const path = relative(baseDir, resolved);
+  if (path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path)) {
+    throw new KBAdapterError("CONFIG_INVALID", ADAPTER_NAME, `${fieldName} must stay inside its base directory`);
+  }
+  return resolved;
+}
+
 function resolveVaultPaths(config: ObsidianConfig): VaultPaths {
-  const rootPath = join(config.vaultPath, config.wingmanRoot);
+  const rootPath = resolveContainedPath(config.vaultPath, config.wingmanRoot, "wingmanRoot");
   return {
-    tonePath: join(rootPath, config.toneFile),
-    libraryPath: join(rootPath, config.libraryFolder),
-    handlesPath: join(rootPath, config.handlesFile),
+    tonePath: resolveContainedPath(rootPath, config.toneFile, "toneFile"),
+    libraryPath: resolveContainedPath(rootPath, config.libraryFolder, "libraryFolder"),
+    handlesPath: resolveContainedPath(rootPath, config.handlesFile, "handlesFile"),
   };
 }
 

@@ -9,7 +9,7 @@ import {
   rm,
   stat,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
   HandleSetSchema,
@@ -54,7 +54,7 @@ export const CACHE_SCHEMA_VERSION = 1;
 export const REFRESH_LOCK_STALE_MS = 60_000;
 
 const CurrentSchema = z.object({
-  generation: z.string().min(1),
+  generation: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
   writtenAt: z.iso.datetime(),
   adapterVersion: z.string(),
   cacheSchemaVersion: z.number().int(),
@@ -133,6 +133,15 @@ async function readJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
   return schema.parse(JSON.parse(raw));
 }
 
+function resolveGenerationDir(generationsDir: string, generation: string): string {
+  const base = resolve(generationsDir);
+  const resolved = resolve(base, generation);
+  if (!resolved.startsWith(base + sep)) {
+    throw new Error("Invalid KB generation directory");
+  }
+  return resolved;
+}
+
 async function readCurrent(paths: KBAdapterCachePaths): Promise<CurrentPointer | null> {
   try {
     return await readJson(paths.currentPath, CurrentSchema);
@@ -193,7 +202,7 @@ async function readSnapshotFromCurrent(
   paths: KBAdapterCachePaths,
   current: CurrentPointer,
 ): Promise<KBCacheSnapshot> {
-  const generationDir = join(paths.generationsDir, current.generation);
+  const generationDir = resolveGenerationDir(paths.generationsDir, current.generation);
   return {
     generation: current.generation,
     writtenAt: current.writtenAt,
@@ -369,7 +378,7 @@ export function createKBCache(options: KBCacheOptions): KBCache {
       return;
     }
 
-    const generationDir = join(paths.generationsDir, current.generation);
+    const generationDir = resolveGenerationDir(paths.generationsDir, current.generation);
     let priorHealth: HealthReport | null = null;
     try {
       priorHealth = await readJson(join(generationDir, "health.json"), HealthReportSchema);
