@@ -59,8 +59,13 @@ const IsoDateTimeStringSchema = z.string().refine(
 
 const CountSchema = z.number().int().min(0);
 
+const SafeKeyString = z.string().min(1).refine(
+  (key) => !["__proto__", "constructor", "prototype"].includes(key),
+  { message: "Reserved record key" },
+);
+
 export const ObservedTweetInputSchema = z.object({
-  tweet_id: z.string().min(1),
+  tweet_id: SafeKeyString,
   tweet_url: TweetUrlSchema,
   author_handle: z.string().min(1),
   tweet_text: z.string(),
@@ -103,7 +108,7 @@ export type CandidateSource = z.infer<typeof CandidateSourceSchema>;
  */
 export const CandidateInputSchema = z.object({
   id: z.string().min(1),
-  tweet_id: z.string().min(1),
+  tweet_id: SafeKeyString,
   tweet_url: TweetUrlSchema,
   author_handle: z.string().min(1),
   tweet_text: z.string(),

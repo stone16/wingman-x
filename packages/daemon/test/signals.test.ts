@@ -19,6 +19,12 @@ describe("signals endpoints", () => {
     ctx.cleanup();
   });
 
+  it("returns 404 when acknowledging an absent signal named toString", async () => {
+    app = await buildServer();
+    const res = await app.inject({ method: "POST", url: "/signals/toString/ack" });
+    expect(res.statusCode).toBe(404);
+  });
+
   describe("POST /signals", () => {
     it("creates a pending signal with server-assigned id, status, and created_at", async () => {
       app = await buildServer();
