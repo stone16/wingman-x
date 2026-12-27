@@ -56,7 +56,7 @@ order (or, if it knows the port from an earlier run, reads it from
    tab.
 4. **Collect tweet candidates.** The scraper reads every-run handles from the
    WingmanX KB `handles.md`, applies the rotation pool from
-   `~/.wingman-x/handle-evaluation.json`, opens each profile, and emits
+   `~/.twitter-helper/handle-evaluation.json`, opens each profile, and emits
    `{tweet_id, tweet_url, author_handle, tweet_text}` tuples. Deduplicate by
    `tweet_id`.
 5. **Score + draft replies.** For each tweet, check whether it matches any
@@ -154,7 +154,7 @@ interface Candidate {
   /** one-line why this was flagged */
   match_reason: string;
   /** how the agent decided it was worth replying to */
-  match_category: "selected" | "topic" | "trending";
+  match_category: "selected" | "topic" | "trending" | "explore";
   /** relative paths of KB files that informed the reply */
   kb_refs: string[];
   /** ISO-8601, filled by the server if omitted on POST */
@@ -220,7 +220,7 @@ Loading happens through `createKBLoader()` from `@wingman-x/agent-kit`.
 The default fs adapter reads `~/.wingman-x/kb/` and caches with
 stale-while-revalidate semantics; production callers do not read the old KB
 directory directly. On first boot, the watcher migrates a legacy
-`~/.wingman-x/kb` source into the WingmanX location when the new target is
+`~/.twitter-helper/kb` source into the WingmanX location when the new target is
 absent.
 
 If `~/.wingman-x/kb/` is missing or empty and no legacy migration source is
