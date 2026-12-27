@@ -18,6 +18,36 @@ describe("POST /candidates", () => {
     ctx.cleanup();
   });
 
+  it("leaves stored candidates unchanged for unknown suggestion and action IDs", async () => {
+    app = await buildServer();
+    const seed = await app.inject({
+      method: "POST", url: "/candidates", payload: { candidates: [sampleCandidate()] },
+    });
+    expect(seed.statusCode).toBe(200);
+    const before = (await app.inject("/candidates")).json();
+    expect((await app.inject("/suggestion?tweet_id=toString")).statusCode).toBe(404);
+    const action = await app.inject({
+      method: "POST", url: "/candidates/toString/action", payload: { action: "filled" },
+    });
+    expect(action.statusCode).toBe(404);
+    expect((await app.inject("/candidates")).json()).toEqual(before);
+  });
+
+  it.each(["__proto__", "constructor", "prototype"])("rejects reserved tweet ID %s", async (tweet_id) => {
+    app = await buildServer();
+    const tweet = sampleCandidate({
+      tweet_id, views: 10, likes: 1, retweets: 0, replies: 0, bookmarks: 0,
+      created_at: new Date().toISOString(),
+    });
+    const candidates = await app.inject({
+      method: "POST", url: "/candidates", payload: { candidates: [tweet] },
+    });
+    const observed = await app.inject({
+      method: "POST", url: "/tweets/observed", payload: { tweets: [tweet] },
+    });
+    expect([candidates.statusCode, observed.statusCode]).toEqual([400, 400]);
+  });
+
   it("accepts a valid batch and stores candidates keyed by tweet_id", async () => {
     app = await buildServer();
 

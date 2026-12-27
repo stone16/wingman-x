@@ -141,6 +141,10 @@ function readDailyLimit(): number {
 const CONTENT_SCRIPT_PAGE_ORIGIN =
   /^(?:https:\/\/(?:www\.)?(?:twitter|x)\.com|http:\/\/localhost(?::\d+)?)$/i;
 
+function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 export async function buildServer(
   options: BuildServerOptions = {},
 ): Promise<FastifyInstance> {
@@ -246,7 +250,7 @@ export async function buildServer(
       match_category: "selected" | "topic" | "trending" | "explore";
     }> = [];
     for (const input of parsed.data.candidates) {
-      const existing = state.candidates[input.tweet_id];
+      const existing = getOwn(state.candidates, input.tweet_id);
       if (existing === undefined) {
         if (remainingToday <= 0) continue;
         remainingToday -= 1;
@@ -395,7 +399,7 @@ export async function buildServer(
     if (!parsed.success) {
       return reply.code(400).send(invalidRequest(parsed.error));
     }
-    const cand = state.candidates[parsed.data.tweet_id];
+    const cand = getOwn(state.candidates, parsed.data.tweet_id);
     if (!cand) {
       return reply.code(404).send({ error: "not_found" });
     }
@@ -410,7 +414,7 @@ export async function buildServer(
       if (!parsed.success) {
         return reply.code(400).send(invalidRequest(parsed.error));
       }
-      const cand = state.candidates[id];
+      const cand = getOwn(state.candidates, id);
       if (!cand) {
         return reply.code(404).send({ error: "not_found" });
       }
@@ -517,7 +521,7 @@ export async function buildServer(
     "/signals/:id/ack",
     async (req, reply) => {
       const id = req.params.id;
-      const signal = state.signals[id];
+      const signal = getOwn(state.signals, id);
       if (!signal) {
         return reply.code(404).send({ error: "not_found" });
       }

@@ -23,7 +23,7 @@ Follow the instructions in [../../../docs/agent-workflow.md](../../../docs/agent
   fresh batch. Run discovery regardless (signals are hints, not gates).
 - Generate 3–10 candidate replies per invocation using bounded handle/profile
   scraping from the configured every-run handles and rotation pool.
-- POST via the daemon-client exported from `@twitter-helper/agent-kit`
+- POST via the daemon-client exported from `@wingman-x/agent-kit`
   (`createDaemonClient(port).postCandidates([...])`).
 - **After a successful POST**, ack every pending signal picked up above:
   `createDaemonClient(port).ackSignal(id)` per signal.

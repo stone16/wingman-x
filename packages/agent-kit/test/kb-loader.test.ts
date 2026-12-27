@@ -326,6 +326,8 @@ describe("KB loader cache behavior", () => {
 
     await loader.refresh();
     expect(await loader.getTone()).toMatchObject({ markdown: "tone-v1" });
+    await expect(loader.getLibraryEntry("toString")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect((await loader.getLibraryEntry("alpha")).markdown).toBe("# Alpha");
     expect(adapter.getTone).toHaveBeenCalledTimes(1);
 
     state.tone = { markdown: "tone-v2", meta: {} };
@@ -365,6 +367,35 @@ describe("KB loader cache behavior", () => {
     const health = JSON.parse(readFileSync(healthPath, "utf8"));
     expect(health.ok).toBe(false);
     expect(health.errors.join("\n")).toContain("SOURCE_UNAVAILABLE");
+  });
+
+  it("preserves the refresh error when health reporting fails", async () => {
+    const stateDir = tempStateDir();
+    writeConfig(stateDir, testConfig());
+    const state: MutableAdapterState = {
+      tone: { markdown: "cached", meta: {} }, library: [], contents: {}, handles: { tiers: [] },
+    };
+    let now = new Date();
+    const log = vi.fn();
+    const loader = createKBLoader({
+      log, ttlSeconds: 1, now: () => now,
+      importModule: async () => adapterModule(makeAdapter(state)),
+    });
+    await loader.refresh();
+    const { cacheDir, currentGeneration } = loader.status();
+    const health = join(cacheDir, "generations", currentGeneration!, "health.json");
+    rmSync(health);
+    mkdirSync(health);
+    state.fail = new KBAdapterError("PERMISSION_DENIED", "test-adapter", "offline");
+    await expect(loader.refresh()).rejects.toBe(state.fail);
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ event: "kb_health_write_failed" }));
+    log.mockClear();
+    now = new Date(now.getTime() + 2000);
+    expect((await loader.getTone()).markdown).toBe("cached");
+    await vi.waitFor(() => {
+      expect(log).toHaveBeenCalledWith(expect.objectContaining({ event: "kb_health_write_failed" }));
+      expect(log).toHaveBeenCalledWith(expect.objectContaining({ event: "kb_cache_refresh_failed" }));
+    });
   });
 
   it("records PERMISSION_DENIED and UNKNOWN refresh errors without flipping CURRENT", async () => {

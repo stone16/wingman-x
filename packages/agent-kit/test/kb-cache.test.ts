@@ -4,6 +4,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -103,6 +104,27 @@ describe("KB generation cache", () => {
       currentPath: join("/tmp/state", "cache", "adapter-fs", "CURRENT"),
       lockPath: join("/tmp/state", "cache", ".adapter-fs.refresh.lock"),
     });
+  });
+
+  it("requires CURRENT to name one generation for reads and health updates", async () => {
+    const cache = createKBCache({ adapterName: "adapter-fs", stateDir: tempStateDir() });
+    await cache.refresh(async () => payload("valid"));
+    const current = JSON.parse(readFileSync(cache.paths.currentPath, "utf8"));
+    current.generation = "../generations/" + current.generation;
+    writeFileSync(cache.paths.currentPath, JSON.stringify(current));
+    await expect(cache.read()).rejects.toMatchObject({ name: "ZodError" });
+    await expect(cache.writeHealthFailure(new KBAdapterError("UNKNOWN", "adapter-fs", "offline")))
+      .rejects.toMatchObject({ name: "ZodError" });
+  });
+
+  it("replaces the health file on update", async () => {
+    const cache = createKBCache({ adapterName: "adapter-fs", stateDir: tempStateDir() });
+    const snapshot = await cache.refresh(async () => payload("valid"));
+    const path = join(cache.paths.generationsDir, snapshot!.generation, "health.json");
+    const original = statSync(path).ino;
+    await cache.writeHealthFailure(new KBAdapterError("UNKNOWN", "adapter-fs", "offline"));
+    expect(statSync(path).ino).not.toBe(original);
+    expect((await cache.read())?.health.ok).toBe(false);
   });
 
   it("keeps the old generation visible if refresh aborts before CURRENT rename", async () => {

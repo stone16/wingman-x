@@ -34,6 +34,21 @@ function writeVaultFiles(
 }
 
 describe("Obsidian vault reads", () => {
+  it.each(["wingmanRoot", "toneFile", "libraryFolder", "handlesFile"])(
+    "requires %s to stay inside its configured directory",
+    (field) => {
+      const config = configSchema.parse({ vaultPath: sampleVaultPath, [field]: "../outside" });
+      expect(() => createAdapter(config)).toThrowError(expect.objectContaining({ code: "CONFIG_INVALID" }));
+    },
+  );
+
+  it("reads nested vault paths", async () => {
+    const adapter = createAdapter(configSchema.parse({
+      vaultPath: resolve(sampleVaultPath, ".."), wingmanRoot: "sample-vault/WingmanX",
+    }));
+    expect((await adapter.getTone()).markdown).toContain("short, specific sentences");
+  });
+
   it("resolves tone, library, and handles through vaultPath plus default wingmanRoot", async () => {
     const adapter = createAdapter(configSchema.parse({ vaultPath: sampleVaultPath }));
 
